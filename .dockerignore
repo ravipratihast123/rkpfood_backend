@@ -1,0 +1,11 @@
+node_modules
+coverage
+tests
+tmp
+postman
+.git
+.gitignore
+.env
+.env.*
+*.log
+*.md
