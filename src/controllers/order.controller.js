@@ -162,6 +162,18 @@ const packOrder = catchAsync(async (req, res) => {
   });
 });
 
+const getDeliveryTracking = catchAsync(async (req, res) => {
+  const tracking = require('../services/deliveryTracking.service');
+  const snapshot = await tracking.getOrderTracking(req.params.id, req.user);
+  ApiResponse.success(res, 'Delivery tracking fetched', snapshot);
+});
+
+const getDeliveryRoute = catchAsync(async (req, res) => {
+  const tracking = require('../services/deliveryTracking.service');
+  const route = await tracking.getDeliveryRoute(req.params.id, req.user, req.query.subOrderId || null);
+  ApiResponse.success(res, 'Delivery route fetched', route);
+});
+
 const getAllOrders = catchAsync(async (req, res) => {
   const { status, paymentStatus, paymentMethod, userId, startDate, endDate } = req.query;
   const result = await orderService.getAllOrders({ status, paymentStatus, paymentMethod, userId, startDate, endDate }, req.query);
@@ -171,5 +183,5 @@ const getAllOrders = catchAsync(async (req, res) => {
 module.exports = {
   createOrder, verifyPayment, getUserOrders, getOrderById, getOrderByOrderId,
   cancelOrder, getSellerOrders, updateOrderStatus, packOrder, getAllOrders,
-  updatePaymentStatus
+  updatePaymentStatus, getDeliveryTracking, getDeliveryRoute
 };

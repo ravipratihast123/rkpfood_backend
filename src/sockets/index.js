@@ -86,13 +86,102 @@ const initializeSocket = (server) => {
       socket.join('admins');
     }
 
-    // Join specific order room
-    socket.on('join:order', (orderId) => {
-      socket.join(`order:${orderId}`);
+    // Join specific order room. Only the owning customer, the seller of a
+    // shipment in that order, the assigned delivery partner or admin staff
+    // may join. Others are silently refused.
+    socket.on('join:order', async (orderId) => {
+      try {
+        if (!orderId) return;
+        const tracking = require('../services/deliveryTracking.service');
+        const { User } = require('../models');
+        const user = await User.findById(socket.userId).select('_id role isActive isBlocked').lean();
+        if (!user || !user.isActive || user.isBlocked) return;
+        const allowed = await tracking.canAccessOrderRoom(user, orderId);
+        if (!allowed) return;
+        socket.join(`order:${orderId}`);
+      } catch (err) {
+        logger.warn(`join:order refused: ${err.message}`);
+      }
     });
 
     socket.on('leave:order', (orderId) => {
       socket.leave(`order:${orderId}`);
+    });
+
+    // ─── Live delivery location tracking ────────────────────────────────
+    const respond = (ack, payload) => {
+      if (typeof ack === 'function') ack(payload);
+    };
+
+    socket.on('delivery:location:update', async (payload, ack) => {
+      if (typeof payload === 'function') {
+        ack = payload;
+        payload = {};
+      }
+      if (socket.userRole !== 'delivery_man' || !socket.userId) {
+        return respond(ack, { success: false, code: 'FORBIDDEN', message: 'Only delivery partners can send location updates' });
+      }
+      try {
+        const tracking = require('../services/deliveryTracking.service');
+        const result = await tracking.updatePartnerLocation(socket.userId, payload || {});
+        return respond(ack, { success: true, ...result });
+      } catch (err) {
+        return respond(ack, {
+          success: false,
+          code: err.code || 'TRACKING_ERROR',
+          message: err.message || 'Location update failed'
+        });
+      }
+    });
+
+    socket.on('delivery:location:subscribe', async (payload, ack) => {
+      if (typeof payload === 'function') {
+        ack = payload;
+        payload = {};
+      }
+      try {
+        const orderId = payload && (payload.orderId || payload.order || payload.subOrderId);
+        const tracking = require('../services/deliveryTracking.service');
+        const { User } = require('../models');
+        const user = await User.findById(socket.userId).select('_id role isActive isBlocked');
+        if (!user || !user.isActive || user.isBlocked) {
+          return respond(ack, { success: false, code: 'FORBIDDEN', message: 'Not authorized' });
+        }
+        // A sub-order reference resolves to its parent order.
+        let resolvedOrderId = orderId;
+        const { SubOrder } = require('../models');
+        const mongoose = require('mongoose');
+        if (orderId && mongoose.Types.ObjectId.isValid(String(orderId))) {
+          const isOrder = await require('../models').Order.exists({ _id: orderId });
+          if (!isOrder) {
+            const sub = await SubOrder.findById(orderId).select('parentOrder').lean();
+            if (sub) resolvedOrderId = sub.parentOrder;
+          }
+        }
+        const snapshot = await tracking.getOrderTracking(resolvedOrderId, user);
+        const room = tracking.trackingRoom(resolvedOrderId);
+        socket.join(room);
+        socket.emit('delivery:location:snapshot', snapshot);
+        return respond(ack, { success: true, room, snapshot });
+      } catch (err) {
+        return respond(ack, {
+          success: false,
+          code: err.code || 'TRACKING_ERROR',
+          message: err.message || 'Could not subscribe to tracking'
+        });
+      }
+    });
+
+    socket.on('delivery:location:unsubscribe', (payload, ack) => {
+      if (typeof payload === 'function') {
+        ack = payload;
+        payload = {};
+      }
+      const orderId = payload && (payload.orderId || payload.parentOrderId);
+      if (orderId) {
+        socket.leave(`tracking:order:${orderId}`);
+      }
+      respond(ack, { success: true });
     });
 
     // ─── Video KYC call signaling (WebRTC offer/answer/ICE relay) ─────────
@@ -185,6 +274,14 @@ const emitToOrder = (orderId, event, data) => {
   if (io) io.to(`order:${orderId}`).emit(event, data);
 };
 
+/**
+ * Broadcast live tracking events only to sockets that passed the
+ * order-specific authorization check in `delivery:location:subscribe`.
+ */
+const emitToTracking = (orderId, event, data) => {
+  if (io) io.to(`tracking:order:${orderId}`).emit(event, data);
+};
+
 module.exports = {
   initializeSocket,
   getIO,
@@ -192,5 +289,6 @@ module.exports = {
   emitToAdmins,
   emitToSellers,
   emitToCatalog,
-  emitToOrder
+  emitToOrder,
+  emitToTracking
 };

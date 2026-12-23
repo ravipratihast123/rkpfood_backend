@@ -88,7 +88,14 @@ const updateAvailability = catchAsync(async (req, res) => {
   ApiResponse.success(res, 'Availability updated', dm);
 });
 
+const updateLocation = catchAsync(async (req, res) => {
+  const tracking = require('../services/deliveryTracking.service');
+  const payload = { ...req.body, subOrderId: req.params.id };
+  const result = await tracking.updatePartnerLocation(req.user._id, payload);
+  ApiResponse.success(res, 'Location updated', result);
+});
+
 module.exports = {
   listAssigned, listHistory, listPartners, accept, pickup, updateStatus, verifyOtp, fail, assign,
-  ensureCodQr, getProfile, updateProfile, updateAvailability
+  ensureCodQr, getProfile, updateProfile, updateAvailability, updateLocation
 };

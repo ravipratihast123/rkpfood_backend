@@ -17,6 +17,10 @@ router.get('/seller/my-orders', requireRole('seller'), attachSeller, orderContro
 router.get('/admin/all', requireRole('admin', 'super_admin', 'operations'), orderController.getAllOrders);
 router.get('/order-id/:orderId', orderController.getOrderByOrderId);
 
+// Live delivery tracking (authorization is enforced per role inside the service)
+router.get('/:id/delivery-tracking', orderController.getDeliveryTracking);
+router.get('/:id/delivery-route', orderController.getDeliveryRoute);
+
 // Customer actions
 router.post('/', validate(orderValidator.createOrder), orderController.createOrder);
 router.post('/verify-payment', validate(orderValidator.verifyPayment), orderController.verifyPayment);

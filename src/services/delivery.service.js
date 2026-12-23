@@ -114,6 +114,33 @@ const dispatchDeliveryEvent = async (sub, event, {
     } catch (err) {
       logger.warn(`Socket emit failed for ${event}: ${err.message}`);
     }
+
+    // Unified delivery status event for tracking screens and status timelines.
+    try {
+      const tracking = require('./deliveryTracking.service');
+      const deliveryStatus = tracking.STATUS_EVENT_MAP[event];
+      const parentRef = sub.parentOrder && sub.parentOrder._id ? sub.parentOrder._id : sub.parentOrder;
+      if (deliveryStatus && parentRef) {
+        const statusPayload = {
+          orderId: orderLabel,
+          parentOrderId: String(parentRef),
+          subOrderId: String(sub._id),
+          deliveryStatus,
+          statusEvent: event,
+          updatedAt: new Date().toISOString(),
+          ...extra
+        };
+        if (typeof sockets.emitToTracking === 'function') {
+          sockets.emitToTracking(String(parentRef), 'delivery:status:updated', statusPayload);
+        }
+        if (customer && customerId) sockets.emitToUser(customerId, 'delivery:status:updated', statusPayload);
+        if (partner && partnerId) sockets.emitToUser(partnerId, 'delivery:status:updated', statusPayload);
+        if (seller && sellerId) sockets.emitToUser(sellerId, 'delivery:status:updated', statusPayload);
+        if (admin) sockets.emitToAdmins('delivery:status:updated', statusPayload);
+      }
+    } catch (err) {
+      logger.warn(`Tracking status emit failed for ${event}: ${err.message}`);
+    }
   }
 
   if (!notify) return;
@@ -389,6 +416,13 @@ const assignDelivery = async (subOrderId, deliveryManId, requester) => {
       { _id: sub.deliveryMan },
       { $pull: { assignedOrders: sub._id } }
     );
+    // The previous partner's live location is no longer valid for this shipment.
+    try {
+      const tracking = require('./deliveryTracking.service');
+      await tracking.stopTrackingForSubOrder(sub._id, 'reassigned', { deliveryStatus: 'assigned' });
+    } catch (err) {
+      logger.warn(`Stop tracking on reassign failed for ${sub._id}: ${err.message}`);
+    }
   }
 
   const isReassign = Boolean(sub.deliveryMan);
@@ -697,6 +731,13 @@ const verifyOtp = async (subOrderId, userId, otp) => {
     body: `Order ${(sub.parentOrder && sub.parentOrder.orderId) || sub.subOrderId} was delivered.`,
     extra: { deliveredAt: sub.deliveredAt }
   });
+  // Tracking is closed by the backend only after OTP verification.
+  try {
+    const tracking = require('./deliveryTracking.service');
+    await tracking.stopTrackingForSubOrder(sub._id, 'delivered', { deliveryStatus: 'delivered' });
+  } catch (err) {
+    logger.warn(`Stop tracking after delivery failed for ${sub._id}: ${err.message}`);
+  }
   return sub;
 };
 
@@ -850,6 +891,12 @@ const failDelivery = async (subOrderId, userId, reason) => {
     partner: false,
     extra: { reason: sub.deliveryFailureReason }
   });
+  try {
+    const tracking = require('./deliveryTracking.service');
+    await tracking.stopTrackingForSubOrder(sub._id, 'failed', { deliveryStatus: 'failed' });
+  } catch (err) {
+    logger.warn(`Stop tracking after failure failed for ${sub._id}: ${err.message}`);
+  }
   return sub;
 };
 
@@ -943,6 +990,17 @@ const adminListAssignments = async (query = {}) => {
       .lean(),
     SubOrder.countDocuments(filter)
   ]);
+
+  // Attach the latest saved GPS fix for each shipment (admin monitoring only).
+  try {
+    const tracking = require('./deliveryTracking.service');
+    const locationMap = await tracking.getLatestLocationsForSubOrders(assignments.map((a) => a._id));
+    for (const a of assignments) {
+      a.latestLocation = locationMap.get(String(a._id)) || null;
+    }
+  } catch (err) {
+    logger.warn(`Attach latest locations failed: ${err.message}`);
+  }
 
   return { assignments, pagination: calculatePagination(page, limit, total) };
 };

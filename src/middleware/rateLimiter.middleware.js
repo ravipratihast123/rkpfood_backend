@@ -50,4 +50,11 @@ const imageLimiter = createLimiter(
   'IMAGE_RATE_LIMIT_EXCEEDED'
 );
 
-module.exports = { defaultLimiter, authLimiter, apiLimiter, webhookLimiter, uploadLimiter, imageLimiter };
+// Delivery GPS updates arrive frequently from partner devices.
+const locationLimiter = createLimiter(
+  60 * 1000, 60,
+  'Location update rate limit exceeded.',
+  'LOCATION_RATE_LIMIT_EXCEEDED'
+);
+
+module.exports = { defaultLimiter, authLimiter, apiLimiter, webhookLimiter, uploadLimiter, imageLimiter, locationLimiter };

@@ -92,6 +92,31 @@ const config = {
     password: process.env.REDIS_PASSWORD || undefined
   },
 
+  // Google Maps Platform (server-side Directions API only; never sent to apps)
+  maps: {
+    apiKey: process.env.GOOGLE_MAPS_API_KEY || ''
+  },
+
+  // Live delivery location tracking
+  tracking: {
+    // Minimum gap between accepted fixes from one partner
+    minUpdateIntervalMs: parseInt(process.env.TRACKING_MIN_UPDATE_INTERVAL_MS, 10) || 2000,
+    // Fixes older than this (device time) are rejected
+    maxFixAgeMs: parseInt(process.env.TRACKING_MAX_FIX_AGE_MS, 10) || 5 * 60 * 1000,
+    // Allowed clock skew into the future
+    maxFutureSkewMs: parseInt(process.env.TRACKING_MAX_FUTURE_SKEW_MS, 10) || 60 * 1000,
+    // Fixes worse than this accuracy (metres) are rejected
+    maxAccuracyM: parseInt(process.env.TRACKING_MAX_ACCURACY_M, 10) || 500,
+    // A fix is shown as stale after this many seconds
+    staleAfterSec: parseInt(process.env.TRACKING_STALE_AFTER_SEC, 10) || 90,
+    // Location documents and history expire after these hours
+    retentionHours: parseInt(process.env.TRACKING_RETENTION_HOURS, 10) || 24,
+    // Maximum GPS points kept in the per-shipment history
+    historySize: parseInt(process.env.TRACKING_HISTORY_SIZE, 10) || 200,
+    // Route cache lifetime (seconds) to limit Directions API calls
+    routeCacheSec: parseInt(process.env.TRACKING_ROUTE_CACHE_SEC, 10) || 15
+  },
+
   // Business & Platform configuration
   platform: {
     name: process.env.PLATFORM_NAME || 'E-Commerce Platform',

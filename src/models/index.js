@@ -86,6 +86,7 @@ module.exports = {
   PlatformSettings,
   PriceHistory,
   StockAlert,
+  DeliveryLocation: require('./deliveryLocation.model'),
   DeliveryMan: require('./deliveryMan.model')
 };
 

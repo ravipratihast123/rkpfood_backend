@@ -603,6 +603,17 @@ const getSellerOrders = async (sellerId, filters = {}, query = {}) => {
     SubOrder.countDocuments(filter)
   ]);
 
+  // Seller sees the latest location only for their own shipments.
+  try {
+    const tracking = require('./deliveryTracking.service');
+    const locationMap = await tracking.getLatestLocationsForSubOrders(subOrders.map((s) => s._id));
+    for (const s of subOrders) {
+      s.latestLocation = locationMap.get(String(s._id)) || null;
+    }
+  } catch (err) {
+    logger.warn(`Attach seller latest locations failed: ${err.message}`);
+  }
+
   return { orders: subOrders, pagination: calculatePagination(page, limit, total) };
 };
 
@@ -764,6 +775,14 @@ const cancelOrder = async (orderId, userId, reason) => {
 
   await couponService.rollbackCouponForCancelledOrder(order, reason || 'Order cancelled by customer').catch(() => {});
   await scratchCashbackService.onOrderCancelledOrReturned(order, reason || 'Order cancelled by customer').catch(() => {});
+
+  // Close live tracking for every shipment of the cancelled order.
+  try {
+    const tracking = require('./deliveryTracking.service');
+    await tracking.stopTrackingForOrder(order._id, 'order_cancelled');
+  } catch (err) {
+    logger.warn(`Stop tracking on cancel failed for ${order._id}: ${err.message}`);
+  }
 
   return order;
 };

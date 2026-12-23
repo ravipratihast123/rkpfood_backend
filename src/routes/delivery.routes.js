@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const { verifyJWT, requireRole, attachSeller } = require('../middleware/auth.middleware');
+const { locationLimiter } = require('../middleware/rateLimiter.middleware');
 const deliveryController = require('../controllers/delivery.controller');
 
 router.use(verifyJWT);
@@ -13,6 +14,7 @@ router.get('/history', requireRole('delivery_man'), deliveryController.listHisto
 
 // Active partners list for assignment (seller/admin/ops). Minimal partner data only.
 router.get('/partners', requireRole('seller', 'admin', 'super_admin', 'operations'), deliveryController.listPartners);
+router.post('/:id/location', requireRole('delivery_man'), locationLimiter, deliveryController.updateLocation);
 router.post('/:id/accept', requireRole('delivery_man'), deliveryController.accept);
 router.post('/:id/pickup', requireRole('delivery_man'), deliveryController.pickup);
 router.post('/:id/status', requireRole('delivery_man'), deliveryController.updateStatus);
