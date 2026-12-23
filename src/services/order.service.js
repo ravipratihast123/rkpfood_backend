@@ -693,6 +693,14 @@ const updateOrderStatus = async (orderId, status, note = null, updatedBy = null)
     }
     await subOrder.updateStatus(status, note, updatedBy);
     await syncParentOrderStatus(subOrder.parentOrder, status, note, updatedBy);
+    if (['cancelled', 'returned', 'refunded'].includes(status)) {
+      try {
+        const tracking = require('./deliveryTracking.service');
+        await tracking.stopTrackingForSubOrder(subOrder._id, status, { deliveryStatus: status });
+      } catch (err) {
+        logger.warn(`Stop tracking failed for sub-order ${subOrder._id}: ${err.message}`);
+      }
+    }
 
     // Return the same populated shape as the seller order list so the panel
     // keeps showing customer name, email and delivery details after a status change.
@@ -723,6 +731,12 @@ const updateOrderStatus = async (orderId, status, note = null, updatedBy = null)
     await scratchCashbackService.onOrderCancelledOrReturned(order, note || `Order ${status}`).catch(() => {});
     if (status === 'cancelled') {
       await couponService.rollbackCouponForCancelledOrder(order, note || 'Order cancelled').catch(() => {});
+    }
+    try {
+      const tracking = require('./deliveryTracking.service');
+      await tracking.stopTrackingForOrder(order._id, status);
+    } catch (err) {
+      logger.warn(`Stop tracking failed for order ${order._id}: ${err.message}`);
     }
   }
 
