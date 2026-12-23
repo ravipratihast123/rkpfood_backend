@@ -140,6 +140,15 @@ app.use('/api', (_req, res, next) => {
 // ─── API Routes ─────────────────────────────────────────────
 app.use('/api/v1', routes);
 
+// ─── Root Route ─────────────────────────────────────────────
+app.get('/', (_req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'RKP Food Backend is running',
+    data: { status: 'ok', timestamp: new Date().toISOString() }
+  });
+});
+
 // ─── 404 Handler ────────────────────────────────────────────
 app.use((_req, res) => {
   res.status(404).json({
