@@ -1,0 +1,808 @@
+/**
+ * @file Order Service
+ * @description Order creation, multi-seller suborder split, status management, stock handling
+ */
+
+const mongoose = require('mongoose');
+const { Order, SubOrder, Product, Cart, Seller, SellerSubscription, Coupon, Payment, Address, Wallet, WalletTransaction, PlatformSettings } = require('../models');
+const ApiError = require('../utils/apiError');
+const { getPagination } = require('../utils/pagination');
+const { calculatePagination, generateOrderId } = require('../utils/helpers');
+const couponService = require('./coupon.service');
+const walletService = require('./wallet.service');
+const scratchCashbackService = require('./scratchCashback.service');
+const bcrypt = require('bcryptjs');
+const { encryptDeliveryOtp, decryptDeliveryOtp } = require('../utils/deliveryOtp');
+const emailService = require('./email.service');
+const logger = require('../utils/logger');
+
+const hasVariantOptions = (product) =>
+  Array.isArray(product.variants) && product.variants.some((g) => (g.options || []).length > 0);
+
+/** Resolve a stored order/cart variant { name, option } to the real product option. */
+const resolveVariant = (product, variant) => {
+  if (!variant) return null;
+  const gName = variant.name ? String(variant.name).trim().toLowerCase() : '';
+  const oName = variant.option ? String(variant.option).trim().toLowerCase() : '';
+  if (!gName && !oName) return null;
+  const groups = Array.isArray(product.variants) ? product.variants : [];
+  for (const group of groups) {
+    if (gName && String(group.name || '').trim().toLowerCase() !== gName) continue;
+    const option = (group.options || []).find(
+      (o) => !oName || String(o.name || '').trim().toLowerCase() === oName
+    );
+    if (option) return { variant: { name: group.name, option: option.name }, option };
+  }
+  return null;
+};
+
+/** Adjust stock for a variant option (or base product when no variant). */
+const adjustStock = async (productId, variant, delta) => {
+  const product = await Product.findById(productId);
+  if (!product) return;
+  const resolved = resolveVariant(product, variant);
+  if (resolved) {
+    const group = product.variants.find(
+      (g) => String(g.name).trim().toLowerCase() === String(resolved.variant.name).trim().toLowerCase()
+    );
+    const option = group && group.options.find(
+      (o) => String(o.name).trim().toLowerCase() === String(resolved.variant.option).trim().toLowerCase()
+    );
+    if (option) {
+      option.stock = Math.max(0, option.stock + delta);
+      await product.save();
+      return;
+    }
+  }
+  product.stock = Math.max(0, (product.stock || 0) + delta);
+  await product.save();
+};
+
+const calculateOrderTotals = async (items, couponCode = null, userId = null, paymentMethod = null) => {
+  let subtotal = 0;
+  let totalTax = 0;
+  let totalDiscount = 0;
+  const validatedItems = [];
+  const evalItems = [];
+
+  for (const item of items) {
+    const product = await Product.findById(item.productId || item.product);
+    if (!product) throw ApiError.notFound(`Product not found: ${item.productId || item.product}`);
+    if (!product.isPurchasable()) throw ApiError.badRequest(`Product "${product.name}" is not available for purchase`);
+
+    const hasSelection = item.variant && (item.variant.name || item.variant.option);
+    let resolved = null;
+    if (hasSelection) {
+      resolved = resolveVariant(product, item.variant);
+      if (!resolved) {
+        throw ApiError.badRequest(`Selected variant for "${product.name}" is not available`);
+      }
+    } else if (hasVariantOptions(product)) {
+      throw ApiError.badRequest(`Please select a variant for "${product.name}"`);
+    }
+
+    const availableStock = resolved ? resolved.option.stock : product.stock;
+    if (availableStock < item.quantity) {
+      throw ApiError.badRequest(`Insufficient stock for "${product.name}". Available: ${availableStock}`);
+    }
+
+    const unitPrice = resolved ? resolved.option.price : product.calculateEffectivePrice();
+    let itemDiscount = 0;
+    if (product.discount && product.discount.value > 0) {
+      if (product.discount.type === 'percentage') {
+        itemDiscount = Math.round((product.price * product.discount.value) / 100);
+      } else {
+        itemDiscount = product.discount.value;
+      }
+    }
+
+    let itemTax = 0;
+    if (product.tax && product.tax.value > 0) {
+      if (product.tax.type === 'percentage') {
+        itemTax = Math.round((unitPrice * product.tax.value) / 100);
+      } else {
+        itemTax = product.tax.value;
+      }
+    }
+
+    const lineTotal = (unitPrice + itemTax) * item.quantity;
+
+    validatedItems.push({
+      product: product._id,
+      seller: product.seller,
+      name: product.name,
+      image: product.images && product.images.length > 0 ? product.images[0].secureUrl : null,
+      sku: (resolved && resolved.option.sku) || product.sku || null,
+      variant: resolved ? resolved.variant : { name: null, option: null },
+      quantity: item.quantity,
+      price: unitPrice,
+      discount: itemDiscount * item.quantity,
+      tax: itemTax * item.quantity,
+      total: lineTotal
+    });
+
+    evalItems.push({
+      product: product._id,
+      seller: product.seller,
+      category: product.category,
+      quantity: item.quantity,
+      price: unitPrice,
+      lineSubtotal: unitPrice * item.quantity
+    });
+
+    subtotal += unitPrice * item.quantity;
+    totalTax += itemTax * item.quantity;
+    totalDiscount += itemDiscount * item.quantity;
+  }
+
+  let couponDiscount = 0;
+  let couponId = null;
+  let couponSnapshot = null;
+  if (couponCode) {
+    const coupon = await couponService.validateCoupon(couponCode, userId, subtotal, null, {
+      items: evalItems,
+      paymentMethod
+    });
+    const ev = coupon._lastEvaluation || {
+      discount: coupon.calculateDiscount(subtotal),
+      eligibleSubtotal: subtotal
+    };
+    couponDiscount = ev.discount;
+    couponId = coupon._id;
+    couponSnapshot = {
+      code: coupon.code,
+      title: coupon.title || coupon.code,
+      type: coupon.type,
+      value: coupon.value,
+      discountAmount: couponDiscount,
+      eligibleSubtotal: ev.eligibleSubtotal
+    };
+  }
+
+  const shippingCost = subtotal >= 50000 ? 0 : 4900; // Free shipping over ₹500
+  const total = subtotal - totalDiscount - couponDiscount + totalTax + shippingCost;
+
+  return {
+    items: validatedItems,
+    subtotal,
+    discount: totalDiscount,
+    couponDiscount,
+    coupon: couponId,
+    couponSnapshot,
+    tax: totalTax,
+    shippingCost,
+    total: Math.max(0, total)
+  };
+};
+
+const createOrder = async (userId, orderData) => {
+  const { items, shippingAddress, billingAddress, paymentMethod, couponCode, reservationId, usePromoWallet = true } = orderData;
+
+  let orderItems = items;
+  if (!orderItems || orderItems.length === 0) {
+    const cart = await Cart.findOne({ user: userId });
+    if (cart && cart.items && cart.items.length > 0) {
+      orderItems = cart.items.map((i) => ({
+        productId: i.product,
+        quantity: i.quantity,
+        variant: i.variant
+      }));
+    }
+  }
+
+  if (!orderItems || orderItems.length === 0) {
+    throw ApiError.badRequest('Order must contain at least one item');
+  }
+
+  let finalShippingAddress = (typeof shippingAddress === 'object' && shippingAddress !== null) ? shippingAddress : null;
+  const addressId = orderData.addressId || (typeof shippingAddress === 'string' ? shippingAddress : null);
+  if (addressId) {
+    const addrDoc = await Address.findById(addressId);
+    if (addrDoc) {
+      finalShippingAddress = {
+        name: addrDoc.name,
+        phone: addrDoc.phone,
+        street: addrDoc.street,
+        landmark: addrDoc.landmark || null,
+        city: addrDoc.city,
+        state: addrDoc.state,
+        pincode: addrDoc.pincode,
+        country: addrDoc.country || 'India'
+      };
+    }
+  }
+
+  if (!finalShippingAddress || !finalShippingAddress.street) {
+    const defaultAddr = await Address.findOne({ user: userId, isDefault: true }) || await Address.findOne({ user: userId });
+    if (defaultAddr) {
+      finalShippingAddress = {
+        name: defaultAddr.name,
+        phone: defaultAddr.phone,
+        street: defaultAddr.street,
+        landmark: defaultAddr.landmark || null,
+        city: defaultAddr.city,
+        state: defaultAddr.state,
+        pincode: defaultAddr.pincode,
+        country: defaultAddr.country || 'India'
+      };
+    } else {
+      throw ApiError.badRequest('Valid shipping address is required');
+    }
+  }
+
+  const method = paymentMethod || 'cod';
+  const totals = await calculateOrderTotals(orderItems, couponCode, userId, method);
+  const policySnapshot = await scratchCashbackService.resolveOrderReturnPolicySnapshot(totals.items);
+  const settings = await PlatformSettings.findOne({ key: 'company' }).lean();
+  const promoMaxSharePercent = settings?.promotionalWalletMaxSharePercent ?? 20;
+
+  let walletDebit = null;
+  if (method === 'wallet' && totals.total > 0) {
+    walletDebit = await walletService.debitWalletsForOrder({
+      userId,
+      amountPaise: totals.total,
+      usePromoWallet: Boolean(usePromoWallet),
+      promoMaxSharePercent
+    });
+  }
+
+  let order = null;
+  try {
+  order = await Order.create({
+    orderId: generateOrderId(),
+    user: userId,
+    items: totals.items,
+    shippingAddress: finalShippingAddress,
+    billingAddress: billingAddress || finalShippingAddress,
+    subtotal: totals.subtotal,
+    discount: totals.discount,
+    couponDiscount: totals.couponDiscount,
+    coupon: totals.coupon,
+    couponSnapshot: totals.couponSnapshot
+      ? { ...totals.couponSnapshot, reservationId: reservationId || null }
+      : undefined,
+    walletUsedPaise: walletDebit ? walletDebit.totalDebited : 0,
+    mainWalletUsedPaise: walletDebit ? walletDebit.mainDebited : 0,
+    promoWalletUsedPaise: walletDebit ? walletDebit.promoDebited : 0,
+    policySnapshot,
+    tax: totals.tax,
+    shippingCost: totals.shippingCost,
+    total: totals.total,
+    paymentMethod: method,
+    paymentStatus: method === 'wallet' ? 'paid' : 'pending',
+    status: method === 'cod' || method === 'wallet' ? 'confirmed' : 'pending',
+    statusHistory: method === 'wallet'
+      ? [{ status: 'confirmed', timestamp: new Date(), note: 'Paid using wallet' }]
+      : undefined
+  });
+
+  // Clear user's cart after order is placed
+  await Cart.findOneAndUpdate({ user: userId }, { items: [] });
+
+  // Create sub-orders per seller
+  const sellerItemsMap = {};
+  for (const item of totals.items) {
+    const sid = item.seller.toString();
+    if (!sellerItemsMap[sid]) sellerItemsMap[sid] = [];
+    sellerItemsMap[sid].push(item);
+  }
+
+  const subOrderIds = [];
+  for (const [sellerId, sellerItems] of Object.entries(sellerItemsMap)) {
+    const sellerSubtotal = sellerItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
+    const sellerDiscount = sellerItems.reduce((sum, i) => sum + (i.discount || 0), 0);
+    const sellerTax = sellerItems.reduce((sum, i) => sum + (i.tax || 0), 0);
+    const sellerTotal = sellerItems.reduce((sum, i) => sum + i.total, 0);
+
+    const sellerDoc = await Seller.findById(sellerId).populate('currentPlanId');
+    let commissionRate = 10;
+    let commissionType = 'percentage';
+    if (sellerDoc && sellerDoc.currentPlanId) {
+      commissionRate = sellerDoc.currentPlanId.commissionValue ?? 10;
+      commissionType = sellerDoc.currentPlanId.commissionType || 'percentage';
+    }
+    const commissionAmount = commissionType === 'percentage'
+      ? Math.round((sellerTotal * commissionRate) / 100)
+      : commissionRate;
+
+    const subOrder = await SubOrder.create({
+      parentOrder: order._id,
+      seller: sellerId,
+      user: userId,
+      items: sellerItems,
+      subtotal: sellerSubtotal,
+      discount: sellerDiscount,
+      tax: sellerTax,
+      total: sellerTotal,
+      commission: {
+        type: commissionType,
+        rate: commissionRate,
+        amount: commissionAmount
+      },
+      paymentStatus: order.paymentStatus,
+      status: order.status,
+      statusHistory: [{ status: order.status, timestamp: new Date(), note: 'Sub-order created' }]
+    });
+    subOrderIds.push(subOrder._id);
+
+    // Increment seller order count and subscription usage
+    await Seller.findByIdAndUpdate(sellerId, { $inc: { totalOrders: 1 } });
+    if (sellerDoc && sellerDoc.currentSubscriptionId) {
+      await SellerSubscription.findByIdAndUpdate(sellerDoc.currentSubscriptionId, {
+        $inc: { usedOrders: 1 }
+      });
+    }
+  }
+
+  order.subOrders = subOrderIds;
+  await order.save();
+
+  // Decrement stock (variant option stock when a variant was selected)
+  for (const item of totals.items) {
+    const hasVariant = item.variant && (item.variant.name || item.variant.option);
+    await adjustStock(item.product, hasVariant ? item.variant : null, -item.quantity);
+    await Product.findByIdAndUpdate(item.product, { $inc: { totalSold: item.quantity } });
+  }
+
+  // Atomically consume coupon redemption (prevents concurrent over-redemption)
+  if (totals.coupon) {
+    await couponService.consumeCouponForOrder({
+      couponId: totals.coupon,
+      userId,
+      orderId: order._id,
+      discountAmount: totals.couponDiscount,
+      eligibleSubtotal: totals.couponSnapshot?.eligibleSubtotal ?? totals.subtotal,
+      reservationId: reservationId || null
+    });
+  }
+
+  // Clear cart
+  await Cart.findOneAndDelete({ user: userId });
+
+  if (method === 'wallet') {
+    const payment = await Payment.create({
+      orderId: order._id,
+      user: userId,
+      amount: totals.total,
+      currency: 'INR',
+      method: 'wallet',
+      status: 'success',
+      metadata: {
+        paidAt: new Date(),
+        source: 'wallet',
+        mainDebited: walletDebit?.mainDebited || 0,
+        promoDebited: walletDebit?.promoDebited || 0
+      }
+    });
+    order.paymentId = payment._id;
+    await order.save();
+
+    if (walletDebit && walletDebit.mainDebited > 0) {
+      await WalletTransaction.create({
+        user: userId,
+        walletType: 'main',
+        type: 'payment',
+        direction: 'debit',
+        amountPaise: walletDebit.mainDebited,
+        balanceBeforePaise: walletDebit.mainBalanceBefore,
+        balanceAfterPaise: walletDebit.mainBalanceAfter,
+        referenceType: 'order',
+        referenceId: String(order._id),
+        orderId: order._id,
+        idempotencyKey: `wallet:main:order:${order._id}`,
+        description: `Order payment ${order.orderId} (Main Wallet)`,
+        status: 'completed'
+      });
+    }
+    if (walletDebit && walletDebit.promoDebited > 0) {
+      await WalletTransaction.create({
+        user: userId,
+        walletType: 'promotional',
+        type: 'payment',
+        direction: 'debit',
+        amountPaise: walletDebit.promoDebited,
+        balanceBeforePaise: walletDebit.promoBalanceBefore,
+        balanceAfterPaise: walletDebit.promoBalanceAfter,
+        referenceType: 'order',
+        referenceId: String(order._id),
+        orderId: order._id,
+        idempotencyKey: `wallet:promo:order:${order._id}`,
+        description: `Order payment ${order.orderId} (Promotional Wallet)`,
+        status: 'completed'
+      });
+    }
+  }
+
+  // Issue eligible scratch cards asynchronously / safely (non-fatal if no matching campaign)
+  await scratchCashbackService.issueScratchCardsForOrder(order).catch(() => {});
+
+  return order;
+  } catch (err) {
+    if (walletDebit && walletDebit.totalDebited > 0) {
+      await Wallet.findOneAndUpdate(
+        { user: userId },
+        {
+          $inc: {
+            mainBalancePaise: walletDebit.mainDebited || 0,
+            promotionalBalancePaise: walletDebit.promoDebited || 0,
+            totalSpentPaise: -(walletDebit.totalDebited || 0)
+          }
+        }
+      ).catch(() => {});
+      if (walletDebit.mainDebited > 0) {
+        await WalletTransaction.create({
+          user: userId,
+          walletType: 'main',
+          type: 'reversal',
+          direction: 'credit',
+          amountPaise: walletDebit.mainDebited,
+          balanceBeforePaise: walletDebit.mainBalanceAfter,
+          balanceAfterPaise: walletDebit.mainBalanceBefore,
+          referenceType: 'order',
+          referenceId: order ? String(order._id) : 'failed-order',
+          orderId: order ? order._id : null,
+          idempotencyKey: `wallet:main:order-reversal:${order ? order._id : Date.now()}`,
+          description: 'Main wallet reversal for failed order',
+          status: 'completed'
+        }).catch(() => {});
+      }
+      if (walletDebit.promoDebited > 0) {
+        await WalletTransaction.create({
+          user: userId,
+          walletType: 'promotional',
+          type: 'reversal',
+          direction: 'credit',
+          amountPaise: walletDebit.promoDebited,
+          balanceBeforePaise: walletDebit.promoBalanceAfter,
+          balanceAfterPaise: walletDebit.promoBalanceBefore,
+          referenceType: 'order',
+          referenceId: order ? String(order._id) : 'failed-order',
+          orderId: order ? order._id : null,
+          idempotencyKey: `wallet:promo:order-reversal:${order ? order._id : Date.now()}`,
+          description: 'Promotional wallet reversal for failed order',
+          status: 'completed'
+        }).catch(() => {});
+      }
+    }
+    if (order) {
+      await Order.updateOne(
+        { _id: order._id },
+        { $set: { status: 'cancelled', paymentStatus: 'failed', cancelReason: 'Order creation failed' } }
+      ).catch(() => {});
+    }
+    throw err;
+  }
+};
+
+const sanitizeSubOrderForCustomer = (sub) => {
+  const s = sub && typeof sub.toObject === 'function' ? sub.toObject({ virtuals: true }) : { ...sub };
+  const cipher = s.deliveryOtpCipher;
+  delete s.deliveryOtpHash;
+  delete s.deliveryOtpCipher;
+  s.deliveryOtp = null;
+  if (
+    s.deliveryStatus === 'arrived' &&
+    s.deliveryOtpExpires &&
+    new Date(s.deliveryOtpExpires) > new Date()
+  ) {
+    const otp = decryptDeliveryOtp(s._id, cipher);
+    if (otp) s.deliveryOtp = otp;
+  }
+  return s;
+};
+
+const getOrderById = async (orderId, userId = null) => {
+  const filter = { _id: orderId };
+  if (userId) filter.user = userId;
+
+  const order = await Order.findOne(filter)
+    .populate('user', 'name email phone')
+    .populate({
+      path: 'subOrders',
+      populate: { path: 'deliveryMan', select: 'name phone vehicleType vehicleNumber isAvailable' }
+    })
+    .populate('coupon', 'code type value')
+    .populate('paymentId');
+
+  if (!order) throw ApiError.notFound('Order not found');
+
+  // Heal old delivered COD sub-orders that have no active QR, and reconcile
+  // pending COD payments directly with Razorpay (webhook fallback).
+  if (order.paymentMethod === 'cod') {
+    const deliveryService = require('./delivery.service');
+    for (const sub of order.subOrders || []) {
+      const delivered = sub.deliveryStatus === 'delivered' || sub.status === 'delivered';
+      if (sub.codPaymentStatus === 'pending' && sub.codQrId) {
+        try {
+          const updated = await deliveryService.reconcileCodPayment(sub);
+          if (updated && updated.codPaymentStatus === 'paid') {
+            const fresh = await SubOrder.findById(sub._id)
+              .populate('deliveryMan', 'name phone vehicleType vehicleNumber isAvailable');
+            if (fresh) {
+              order.subOrders = order.subOrders.map((x) => String(x._id) === String(sub._id) ? fresh : x);
+            }
+            continue;
+          }
+        } catch (e) {
+          // Keep order detail available even if reconciliation fails.
+        }
+      }
+      if (!delivered || sub.codPaymentStatus !== 'pending') continue;
+      const active = sub.codQrId && sub.codQrImageUrl &&
+        (!sub.codQrExpiresAt || new Date() < new Date(sub.codQrExpiresAt));
+      if (active) continue;
+      try {
+        await deliveryService.ensureCodQr(sub._id);
+        const fresh = await SubOrder.findById(sub._id)
+          .populate('deliveryMan', 'name phone vehicleType vehicleNumber isAvailable');
+        if (fresh) {
+          order.subOrders = order.subOrders.map((x) => String(x._id) === String(sub._id) ? fresh : x);
+        }
+      } catch (e) {
+        // Keep order detail available even if QR generation fails.
+      }
+    }
+  }
+
+  const result = order.toObject({ virtuals: true });
+  result.subOrders = (order.subOrders || []).map(sanitizeSubOrderForCustomer);
+  return result;
+};
+
+const getOrderByOrderId = async (orderId) => {
+  const order = await Order.findOne({ orderId })
+    .populate('user', 'name email phone')
+    .populate('subOrders')
+    .populate('paymentId');
+  if (!order) throw ApiError.notFound('Order not found');
+  const result = order.toObject({ virtuals: true });
+  result.subOrders = (order.subOrders || []).map(sanitizeSubOrderForCustomer);
+  return result;
+};
+
+const getUserOrders = async (userId, filters = {}, query = {}) => {
+  const { page, limit, skip } = getPagination(query);
+  const filter = { user: userId };
+
+  if (filters.status) filter.status = filters.status;
+  if (filters.startDate && filters.endDate) {
+    filter.createdAt = { $gte: new Date(filters.startDate), $lte: new Date(filters.endDate) };
+  }
+
+  const [orders, total] = await Promise.all([
+    Order.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Order.countDocuments(filter)
+  ]);
+
+  return { orders, pagination: calculatePagination(page, limit, total) };
+};
+
+const getSellerOrders = async (sellerId, filters = {}, query = {}) => {
+  const { page, limit, skip } = getPagination(query);
+  const filter = { seller: sellerId };
+
+  if (filters.status) filter.status = filters.status;
+  if (filters.startDate && filters.endDate) {
+    filter.createdAt = { $gte: new Date(filters.startDate), $lte: new Date(filters.endDate) };
+  }
+
+  const [subOrders, total] = await Promise.all([
+    SubOrder.find(filter)
+      .select('-deliveryOtpHash -deliveryOtpCipher')
+      .populate('user', 'name email phone')
+      .populate('parentOrder', 'orderId shippingAddress paymentMethod paymentStatus')
+      .populate('deliveryMan', 'name phone vehicleType vehicleNumber isAvailable')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    SubOrder.countDocuments(filter)
+  ]);
+
+  return { orders: subOrders, pagination: calculatePagination(page, limit, total) };
+};
+
+/**
+ * Roll a sub-order status change up to its parent order.
+ * The parent only follows once every sub-order shares the same status.
+ */
+const syncParentOrderStatus = async (parentOrderId, status, note, updatedBy) => {
+  if (!parentOrderId) return null;
+
+  const parentOrder = await Order.findById(parentOrderId);
+  if (!parentOrder) return null;
+
+  const siblingStatuses = await SubOrder.find({ parentOrder: parentOrder._id }).select('status').lean();
+  const allAtStatus = siblingStatuses.length > 0 && siblingStatuses.every((s) => s.status === status);
+
+  if (!allAtStatus || parentOrder.status === status) return parentOrder;
+
+  await parentOrder.updateStatus(status, note, updatedBy);
+  if (status === 'delivered') {
+    await scratchCashbackService.onOrderDelivered(parentOrder).catch(() => {});
+  } else if (['cancelled', 'returned', 'refunded'].includes(status)) {
+    await scratchCashbackService.onOrderCancelledOrReturned(parentOrder, note || `Order ${status}`).catch(() => {});
+    if (status === 'cancelled') {
+      await couponService.rollbackCouponForCancelledOrder(parentOrder, note || 'Order cancelled').catch(() => {});
+    }
+  }
+  return parentOrder;
+};
+
+/**
+ * Generate the delivery OTP (or reuse the active one) and email it to the customer
+ * when a seller marks a sub-order as shipped.
+ */
+const prepareDeliveryOtpForShipped = async (sub, orderLabel) => {
+  const hasUsableOtp = sub.deliveryOtpHash && sub.deliveryOtpCipher &&
+    sub.deliveryOtpExpires && new Date(sub.deliveryOtpExpires) > new Date();
+  let otp = null;
+  if (!hasUsableOtp) {
+    otp = String(Math.floor(100000 + Math.random() * 900000));
+    sub.deliveryOtpHash = await bcrypt.hash(otp, 10);
+    sub.deliveryOtpCipher = encryptDeliveryOtp(sub._id, otp);
+    sub.deliveryOtpExpires = new Date(Date.now() + 10 * 60 * 1000);
+    sub.deliveryOtpAttempts = 0;
+  } else {
+    otp = decryptDeliveryOtp(sub._id, sub.deliveryOtpCipher);
+  }
+  if (!otp) return;
+  if (!sub.user || !sub.user.email) {
+    await sub.populate('user', 'name email');
+  }
+  if (sub.user && sub.user.email) {
+    const label = orderLabel || sub.subOrderId;
+    await emailService.sendDeliveryOtpEmail(sub.user, otp, label).catch((err) => {
+      logger.warn(`Failed to send delivery OTP email: ${err.message}`);
+    });
+  }
+};
+
+const updateOrderStatus = async (orderId, status, note = null, updatedBy = null) => {
+  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    throw ApiError.notFound('Order not found');
+  }
+
+  const order = await Order.findById(orderId);
+
+  // Seller order listings return sub-order ids, so accept those here too:
+  // update the sub-order and roll its status up to the parent order.
+  if (!order) {
+    const subOrder = await SubOrder.findById(orderId);
+    if (!subOrder) throw ApiError.notFound('Order not found');
+
+    // When seller marks shipped, generate (or reuse active) delivery OTP and email it to customer.
+    if (status === 'shipped') {
+      const orderLabel = (subOrder.parentOrder && subOrder.parentOrder.orderId) || subOrder.subOrderId;
+      await prepareDeliveryOtpForShipped(subOrder, orderLabel);
+    }
+    await subOrder.updateStatus(status, note, updatedBy);
+    await syncParentOrderStatus(subOrder.parentOrder, status, note, updatedBy);
+
+    // Return the same populated shape as the seller order list so the panel
+    // keeps showing customer name, email and delivery details after a status change.
+    await subOrder.populate([
+      { path: 'user', select: 'name email phone' },
+      { path: 'parentOrder', select: 'orderId shippingAddress paymentMethod paymentStatus' },
+      { path: 'deliveryMan', select: 'name phone vehicleType vehicleNumber isAvailable' }
+    ]);
+    return subOrder;
+  }
+
+  await order.updateStatus(status, note, updatedBy);
+
+  // Update all sub-orders; generate OTP + email when shipped
+  const subOrders = await SubOrder.find({ parentOrder: order._id });
+  for (const so of subOrders) {
+    so.status = status;
+    so.statusHistory.push({ status, timestamp: new Date(), note: note || `Status updated to ${status}`, updatedBy });
+    if (status === 'shipped') {
+      await prepareDeliveryOtpForShipped(so, order.orderId || so.subOrderId);
+    }
+    await so.save();
+  }
+
+  if (status === 'delivered') {
+    await scratchCashbackService.onOrderDelivered(order).catch(() => {});
+  } else if (['cancelled', 'returned', 'refunded'].includes(status)) {
+    await scratchCashbackService.onOrderCancelledOrReturned(order, note || `Order ${status}`).catch(() => {});
+    if (status === 'cancelled') {
+      await couponService.rollbackCouponForCancelledOrder(order, note || 'Order cancelled').catch(() => {});
+    }
+  }
+
+  await order.populate('user', 'name email phone');
+  return order;
+};
+
+const updatePaymentStatus = async (orderId, paymentStatus, updatedBy = null) => {
+  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    throw ApiError.notFound('Order not found');
+  }
+
+  const order = await Order.findById(orderId);
+  if (!order) {
+    const subOrder = await SubOrder.findById(orderId);
+    if (!subOrder) throw ApiError.notFound('Order not found');
+    subOrder.paymentStatus = paymentStatus;
+    await subOrder.save();
+    return subOrder;
+  }
+
+  order.paymentStatus = paymentStatus;
+  await order.save();
+  await SubOrder.updateMany({ parentOrder: order._id }, { paymentStatus });
+  return order;
+};
+
+const cancelOrder = async (orderId, userId, reason) => {
+  const order = await Order.findOne({ _id: orderId, user: userId });
+  if (!order) throw ApiError.notFound('Order not found');
+
+  if (!['pending', 'confirmed'].includes(order.status)) {
+    throw ApiError.badRequest('Only pending or confirmed orders can be cancelled');
+  }
+
+  // Restore stock (variant option stock when a variant was selected)
+  for (const item of order.items) {
+    const hasVariant = item.variant && (item.variant.name || item.variant.option);
+    await adjustStock(item.product, hasVariant ? item.variant : null, item.quantity);
+    await Product.findByIdAndUpdate(item.product, { $inc: { totalSold: -item.quantity } });
+  }
+
+  await order.updateStatus('cancelled', reason, userId);
+
+  // Cancel sub-orders
+  await SubOrder.updateMany({ parentOrder: order._id }, {
+    status: 'cancelled',
+    $push: { statusHistory: { status: 'cancelled', timestamp: new Date(), note: reason || 'Order cancelled by customer' } }
+  });
+
+  await couponService.rollbackCouponForCancelledOrder(order, reason || 'Order cancelled by customer').catch(() => {});
+  await scratchCashbackService.onOrderCancelledOrReturned(order, reason || 'Order cancelled by customer').catch(() => {});
+
+  return order;
+};
+
+const getAllOrders = async (filters = {}, query = {}) => {
+  const { page, limit, skip } = getPagination(query);
+  const filter = {};
+
+  if (filters.status) filter.status = filters.status;
+  if (filters.paymentStatus) filter.paymentStatus = filters.paymentStatus;
+  if (filters.paymentMethod) filter.paymentMethod = filters.paymentMethod;
+  if (filters.userId) filter.user = filters.userId;
+  if (filters.startDate && filters.endDate) {
+    filter.createdAt = { $gte: new Date(filters.startDate), $lte: new Date(filters.endDate) };
+  }
+
+  const [orders, total] = await Promise.all([
+    Order.find(filter)
+      .populate('user', 'name email phone')
+      .populate('paymentId', 'method status razorpayPaymentId metadata.gatewayResponse.method metadata.gatewayResponse.wallet metadata.gatewayResponse.vpa metadata.gatewayResponse.bank metadata.gatewayResponse.card.network metadata.gatewayResponse.card.type')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Order.countDocuments(filter)
+  ]);
+
+  return { orders, pagination: calculatePagination(page, limit, total) };
+};
+
+module.exports = {
+  createOrder,
+  getOrderById,
+  getOrderByOrderId,
+  getUserOrders,
+  getSellerOrders,
+  updateOrderStatus,
+  cancelOrder,
+  updatePaymentStatus,
+  calculateOrderTotals,
+  getAllOrders
+};

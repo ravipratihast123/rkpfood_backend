@@ -1,0 +1,688 @@
+
+<!doctype html>
+<html lang="en">
+
+<head>
+    <title>Code coverage report for src/services/chatbot.i18n.js</title>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../prettify.css" />
+    <link rel="stylesheet" href="../../base.css" />
+    <link rel="shortcut icon" type="image/x-icon" href="../../favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style type='text/css'>
+        .coverage-summary .sorter {
+            background-image: url(../../sort-arrow-sprite.png);
+        }
+    </style>
+</head>
+    
+<body>
+<div class='wrapper'>
+    <div class='pad1'>
+        <h1><a href="../../index.html">All files</a> / <a href="index.html">src/services</a> chatbot.i18n.js</h1>
+        <div class='clearfix'>
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">13.33% </span>
+                <span class="quiet">Statements</span>
+                <span class='fraction'>6/45</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Branches</span>
+                <span class='fraction'>0/65</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">0% </span>
+                <span class="quiet">Functions</span>
+                <span class='fraction'>0/18</span>
+            </div>
+        
+            
+            <div class='fl pad1y space-right2'>
+                <span class="strong">15.38% </span>
+                <span class="quiet">Lines</span>
+                <span class='fraction'>6/39</span>
+            </div>
+        
+            
+        </div>
+        <p class="quiet">
+            Press <em>n</em> or <em>j</em> to go to the next uncovered block, <em>b</em>, <em>p</em> or <em>k</em> for the previous block.
+        </p>
+        <template id="filterTemplate">
+            <div class="quiet">
+                Filter:
+                <input type="search" id="fileSearch">
+            </div>
+        </template>
+    </div>
+    <div class='status-line low'></div>
+    <pre><table class="coverage">
+<tr><td class="line-count quiet"><a name='L1'></a><a href='#L1'>1</a>
+<a name='L2'></a><a href='#L2'>2</a>
+<a name='L3'></a><a href='#L3'>3</a>
+<a name='L4'></a><a href='#L4'>4</a>
+<a name='L5'></a><a href='#L5'>5</a>
+<a name='L6'></a><a href='#L6'>6</a>
+<a name='L7'></a><a href='#L7'>7</a>
+<a name='L8'></a><a href='#L8'>8</a>
+<a name='L9'></a><a href='#L9'>9</a>
+<a name='L10'></a><a href='#L10'>10</a>
+<a name='L11'></a><a href='#L11'>11</a>
+<a name='L12'></a><a href='#L12'>12</a>
+<a name='L13'></a><a href='#L13'>13</a>
+<a name='L14'></a><a href='#L14'>14</a>
+<a name='L15'></a><a href='#L15'>15</a>
+<a name='L16'></a><a href='#L16'>16</a>
+<a name='L17'></a><a href='#L17'>17</a>
+<a name='L18'></a><a href='#L18'>18</a>
+<a name='L19'></a><a href='#L19'>19</a>
+<a name='L20'></a><a href='#L20'>20</a>
+<a name='L21'></a><a href='#L21'>21</a>
+<a name='L22'></a><a href='#L22'>22</a>
+<a name='L23'></a><a href='#L23'>23</a>
+<a name='L24'></a><a href='#L24'>24</a>
+<a name='L25'></a><a href='#L25'>25</a>
+<a name='L26'></a><a href='#L26'>26</a>
+<a name='L27'></a><a href='#L27'>27</a>
+<a name='L28'></a><a href='#L28'>28</a>
+<a name='L29'></a><a href='#L29'>29</a>
+<a name='L30'></a><a href='#L30'>30</a>
+<a name='L31'></a><a href='#L31'>31</a>
+<a name='L32'></a><a href='#L32'>32</a>
+<a name='L33'></a><a href='#L33'>33</a>
+<a name='L34'></a><a href='#L34'>34</a>
+<a name='L35'></a><a href='#L35'>35</a>
+<a name='L36'></a><a href='#L36'>36</a>
+<a name='L37'></a><a href='#L37'>37</a>
+<a name='L38'></a><a href='#L38'>38</a>
+<a name='L39'></a><a href='#L39'>39</a>
+<a name='L40'></a><a href='#L40'>40</a>
+<a name='L41'></a><a href='#L41'>41</a>
+<a name='L42'></a><a href='#L42'>42</a>
+<a name='L43'></a><a href='#L43'>43</a>
+<a name='L44'></a><a href='#L44'>44</a>
+<a name='L45'></a><a href='#L45'>45</a>
+<a name='L46'></a><a href='#L46'>46</a>
+<a name='L47'></a><a href='#L47'>47</a>
+<a name='L48'></a><a href='#L48'>48</a>
+<a name='L49'></a><a href='#L49'>49</a>
+<a name='L50'></a><a href='#L50'>50</a>
+<a name='L51'></a><a href='#L51'>51</a>
+<a name='L52'></a><a href='#L52'>52</a>
+<a name='L53'></a><a href='#L53'>53</a>
+<a name='L54'></a><a href='#L54'>54</a>
+<a name='L55'></a><a href='#L55'>55</a>
+<a name='L56'></a><a href='#L56'>56</a>
+<a name='L57'></a><a href='#L57'>57</a>
+<a name='L58'></a><a href='#L58'>58</a>
+<a name='L59'></a><a href='#L59'>59</a>
+<a name='L60'></a><a href='#L60'>60</a>
+<a name='L61'></a><a href='#L61'>61</a>
+<a name='L62'></a><a href='#L62'>62</a>
+<a name='L63'></a><a href='#L63'>63</a>
+<a name='L64'></a><a href='#L64'>64</a>
+<a name='L65'></a><a href='#L65'>65</a>
+<a name='L66'></a><a href='#L66'>66</a>
+<a name='L67'></a><a href='#L67'>67</a>
+<a name='L68'></a><a href='#L68'>68</a>
+<a name='L69'></a><a href='#L69'>69</a>
+<a name='L70'></a><a href='#L70'>70</a>
+<a name='L71'></a><a href='#L71'>71</a>
+<a name='L72'></a><a href='#L72'>72</a>
+<a name='L73'></a><a href='#L73'>73</a>
+<a name='L74'></a><a href='#L74'>74</a>
+<a name='L75'></a><a href='#L75'>75</a>
+<a name='L76'></a><a href='#L76'>76</a>
+<a name='L77'></a><a href='#L77'>77</a>
+<a name='L78'></a><a href='#L78'>78</a>
+<a name='L79'></a><a href='#L79'>79</a>
+<a name='L80'></a><a href='#L80'>80</a>
+<a name='L81'></a><a href='#L81'>81</a>
+<a name='L82'></a><a href='#L82'>82</a>
+<a name='L83'></a><a href='#L83'>83</a>
+<a name='L84'></a><a href='#L84'>84</a>
+<a name='L85'></a><a href='#L85'>85</a>
+<a name='L86'></a><a href='#L86'>86</a>
+<a name='L87'></a><a href='#L87'>87</a>
+<a name='L88'></a><a href='#L88'>88</a>
+<a name='L89'></a><a href='#L89'>89</a>
+<a name='L90'></a><a href='#L90'>90</a>
+<a name='L91'></a><a href='#L91'>91</a>
+<a name='L92'></a><a href='#L92'>92</a>
+<a name='L93'></a><a href='#L93'>93</a>
+<a name='L94'></a><a href='#L94'>94</a>
+<a name='L95'></a><a href='#L95'>95</a>
+<a name='L96'></a><a href='#L96'>96</a>
+<a name='L97'></a><a href='#L97'>97</a>
+<a name='L98'></a><a href='#L98'>98</a>
+<a name='L99'></a><a href='#L99'>99</a>
+<a name='L100'></a><a href='#L100'>100</a>
+<a name='L101'></a><a href='#L101'>101</a>
+<a name='L102'></a><a href='#L102'>102</a>
+<a name='L103'></a><a href='#L103'>103</a>
+<a name='L104'></a><a href='#L104'>104</a>
+<a name='L105'></a><a href='#L105'>105</a>
+<a name='L106'></a><a href='#L106'>106</a>
+<a name='L107'></a><a href='#L107'>107</a>
+<a name='L108'></a><a href='#L108'>108</a>
+<a name='L109'></a><a href='#L109'>109</a>
+<a name='L110'></a><a href='#L110'>110</a>
+<a name='L111'></a><a href='#L111'>111</a>
+<a name='L112'></a><a href='#L112'>112</a>
+<a name='L113'></a><a href='#L113'>113</a>
+<a name='L114'></a><a href='#L114'>114</a>
+<a name='L115'></a><a href='#L115'>115</a>
+<a name='L116'></a><a href='#L116'>116</a>
+<a name='L117'></a><a href='#L117'>117</a>
+<a name='L118'></a><a href='#L118'>118</a>
+<a name='L119'></a><a href='#L119'>119</a>
+<a name='L120'></a><a href='#L120'>120</a>
+<a name='L121'></a><a href='#L121'>121</a>
+<a name='L122'></a><a href='#L122'>122</a>
+<a name='L123'></a><a href='#L123'>123</a>
+<a name='L124'></a><a href='#L124'>124</a>
+<a name='L125'></a><a href='#L125'>125</a>
+<a name='L126'></a><a href='#L126'>126</a>
+<a name='L127'></a><a href='#L127'>127</a>
+<a name='L128'></a><a href='#L128'>128</a>
+<a name='L129'></a><a href='#L129'>129</a>
+<a name='L130'></a><a href='#L130'>130</a>
+<a name='L131'></a><a href='#L131'>131</a>
+<a name='L132'></a><a href='#L132'>132</a>
+<a name='L133'></a><a href='#L133'>133</a>
+<a name='L134'></a><a href='#L134'>134</a>
+<a name='L135'></a><a href='#L135'>135</a>
+<a name='L136'></a><a href='#L136'>136</a>
+<a name='L137'></a><a href='#L137'>137</a>
+<a name='L138'></a><a href='#L138'>138</a>
+<a name='L139'></a><a href='#L139'>139</a>
+<a name='L140'></a><a href='#L140'>140</a>
+<a name='L141'></a><a href='#L141'>141</a>
+<a name='L142'></a><a href='#L142'>142</a>
+<a name='L143'></a><a href='#L143'>143</a>
+<a name='L144'></a><a href='#L144'>144</a>
+<a name='L145'></a><a href='#L145'>145</a>
+<a name='L146'></a><a href='#L146'>146</a>
+<a name='L147'></a><a href='#L147'>147</a>
+<a name='L148'></a><a href='#L148'>148</a>
+<a name='L149'></a><a href='#L149'>149</a>
+<a name='L150'></a><a href='#L150'>150</a>
+<a name='L151'></a><a href='#L151'>151</a>
+<a name='L152'></a><a href='#L152'>152</a>
+<a name='L153'></a><a href='#L153'>153</a>
+<a name='L154'></a><a href='#L154'>154</a>
+<a name='L155'></a><a href='#L155'>155</a>
+<a name='L156'></a><a href='#L156'>156</a>
+<a name='L157'></a><a href='#L157'>157</a>
+<a name='L158'></a><a href='#L158'>158</a>
+<a name='L159'></a><a href='#L159'>159</a>
+<a name='L160'></a><a href='#L160'>160</a>
+<a name='L161'></a><a href='#L161'>161</a>
+<a name='L162'></a><a href='#L162'>162</a>
+<a name='L163'></a><a href='#L163'>163</a>
+<a name='L164'></a><a href='#L164'>164</a>
+<a name='L165'></a><a href='#L165'>165</a>
+<a name='L166'></a><a href='#L166'>166</a>
+<a name='L167'></a><a href='#L167'>167</a>
+<a name='L168'></a><a href='#L168'>168</a>
+<a name='L169'></a><a href='#L169'>169</a>
+<a name='L170'></a><a href='#L170'>170</a>
+<a name='L171'></a><a href='#L171'>171</a>
+<a name='L172'></a><a href='#L172'>172</a>
+<a name='L173'></a><a href='#L173'>173</a>
+<a name='L174'></a><a href='#L174'>174</a>
+<a name='L175'></a><a href='#L175'>175</a>
+<a name='L176'></a><a href='#L176'>176</a>
+<a name='L177'></a><a href='#L177'>177</a>
+<a name='L178'></a><a href='#L178'>178</a>
+<a name='L179'></a><a href='#L179'>179</a>
+<a name='L180'></a><a href='#L180'>180</a>
+<a name='L181'></a><a href='#L181'>181</a>
+<a name='L182'></a><a href='#L182'>182</a>
+<a name='L183'></a><a href='#L183'>183</a>
+<a name='L184'></a><a href='#L184'>184</a>
+<a name='L185'></a><a href='#L185'>185</a>
+<a name='L186'></a><a href='#L186'>186</a>
+<a name='L187'></a><a href='#L187'>187</a>
+<a name='L188'></a><a href='#L188'>188</a>
+<a name='L189'></a><a href='#L189'>189</a>
+<a name='L190'></a><a href='#L190'>190</a>
+<a name='L191'></a><a href='#L191'>191</a>
+<a name='L192'></a><a href='#L192'>192</a>
+<a name='L193'></a><a href='#L193'>193</a>
+<a name='L194'></a><a href='#L194'>194</a>
+<a name='L195'></a><a href='#L195'>195</a>
+<a name='L196'></a><a href='#L196'>196</a>
+<a name='L197'></a><a href='#L197'>197</a>
+<a name='L198'></a><a href='#L198'>198</a>
+<a name='L199'></a><a href='#L199'>199</a>
+<a name='L200'></a><a href='#L200'>200</a>
+<a name='L201'></a><a href='#L201'>201</a>
+<a name='L202'></a><a href='#L202'>202</a></td><td class="line-coverage quiet"><span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span></td><td class="text"><pre class="prettyprint lang-js">const SUPPORTED_LANGUAGES = ['en', 'hi', 'hinglish'];
+&nbsp;
+const STRONG_HINGLISH_MARKERS = [
+  'mujhe', 'chahiye', 'dikhao', 'karo', 'kya', 'hai', 'hain', 'ka', 'ki', 'ke',
+  'mein', 'main', 'aur', 'nahi', 'nahin', 'kaise', 'kab', 'kahan', 'kitna',
+  'kitne', 'rupees', 'rs', 'andar', 'wala', 'wali', 'liye', 'batao', 'btao'
+];
+&nbsp;
+const DEFAULT_BUNDLES = {
+  en: {
+    welcomeMessage: 'Hi! I can help you find products, track orders, and answer support questions.',
+    suggestedQuestions: ['Show me products under 1000', 'Track my order', 'How do I return a product?'],
+    fallbackMessage: 'I can help you find products, track orders, apply coupons, and create support tickets. Try asking "show mobile phones under 2000" or "track my order".',
+    productFound: <span class="fstat-no" title="function not covered" >(c</span>ount, term) =&gt; <span class="cstat-no" title="statement not covered" >`I found ${count} product(s) for "${term}".`,</span>
+    productNotFound: <span class="fstat-no" title="function not covered" >(t</span>erm) =&gt; <span class="cstat-no" title="statement not covered" >`I could not find products for "${term}". Try a category, brand, or price like "under 1000".`,</span>
+    notLoggedInOrders: 'Please sign in to track your orders. You can also check order status from My Orders after login.',
+    noOrders: 'You have no orders yet. You can start shopping from the products page.',
+    orderNotFound: 'I could not find that order. Please reply with your full order number, for example ORD-12345.',
+    orderTrackingMultiple: 'You have multiple orders:\n{list}\n\nReply with the order number you want to track.',
+    orderStatus: <span class="fstat-no" title="function not covered" >(o</span>rder) =&gt; <span class="cstat-no" title="statement not covered" >`Order ${order.orderId || order._id}: status is ${order.status || 'pending'}, payment is ${order.paymentStatus || 'pending'}.`,</span>
+    supportTicketCreated: <span class="fstat-no" title="function not covered" >(i</span>d) =&gt; <span class="cstat-no" title="statement not covered" >`I created support ticket ${id}. Our support team will reply soon.`,</span>
+    supportLoginRequired: 'Please sign in to create a support ticket. You can also visit the Support page.',
+    cartHelp: 'You can add products from product pages, update quantities in the cart, apply coupons at checkout, and complete payment through Razorpay, wallet, or COD. I can also help you find products or track orders.',
+    quickReplies: {
+      product: ['Show more', 'Track my order', 'Need help'],
+      order: ['Track another order', 'Need help'],
+      support: ['Track my order', 'Find products'],
+      cart: ['Find products', 'Track my order', 'Need help']
+    }
+  },
+  hi: {
+    welcomeMessage: 'नमस्ते! मैं आपकी खरीदारी में मदद कर सकता हूँ। आप उत्पाद खोज सकते हैं, ऑर्डर ट्रैक कर सकते हैं और सहायता ले सकते हैं।',
+    suggestedQuestions: ['1000 रुपये के अंदर उत्पाद दिखाओ', 'मेरा ऑर्डर ट्रैक करो', 'रिटर्न कैसे करें?'],
+    fallbackMessage: 'मैं उत्पाद खोजने, ऑर्डर ट्रैक करने, कूपन लगाने और सहायता टिकट बनाने में मदद कर सकता हूँ। उदाहरण: "2000 ke andar mobile dikhao" या "track my order"।',
+    productFound: <span class="fstat-no" title="function not covered" >(c</span>ount, term) =&gt; <span class="cstat-no" title="statement not covered" >`मुझे "${term}" के लिए ${count} उत्पाद मिले।`,</span>
+    productNotFound: <span class="fstat-no" title="function not covered" >(t</span>erm) =&gt; <span class="cstat-no" title="statement not covered" >`"${term}" के लिए कोई उत्पाद नहीं मिला। श्रेणी, ब्रांड या कीमत जैसे "1000 ke andar" ट्राई करें।`,</span>
+    notLoggedInOrders: 'ऑर्डर ट्रैक करने के लिए कृपया लॉगिन करें। लॉगिन के बाद My Orders से भी देख सकते हैं।',
+    noOrders: 'आपका अभी तक कोई ऑर्डर नहीं है। आप उत्पाद पेज से खरीदारी शुरू कर सकते हैं।',
+    orderNotFound: 'वह ऑर्डर नहीं मिला। कृपया पूरा ऑर्डर नंबर लिखें, जैसे ORD-12345।',
+    orderTrackingMultiple: 'आपके कई ऑर्डर हैं:\n{list}\n\nजिस ऑर्डर का स्टेटस चाहिए, उसका ऑर्डर नंबर लिखें।',
+    orderStatus: <span class="fstat-no" title="function not covered" >(o</span>rder) =&gt; <span class="cstat-no" title="statement not covered" >`ऑर्डर ${order.orderId || order._id}: स्टेटस ${order.status || 'pending'} है, भुगतान ${order.paymentStatus || 'pending'} है।`,</span>
+    supportTicketCreated: <span class="fstat-no" title="function not covered" >(i</span>d) =&gt; <span class="cstat-no" title="statement not covered" >`मैंने सहायता टिकट ${id} बनाया है। हमारी टीम जल्द जवाब देगी।`,</span>
+    supportLoginRequired: 'सहायता टिकट बनाने के लिए कृपया लॉगिन करें। आप Support पेज भी इस्तेमाल कर सकते हैं।',
+    cartHelp: 'आप उत्पाद पेज से कार्ट में जोड़ सकते हैं, कार्ट में मात्रा बदल सकते हैं, चेकआउट पर कूपन लगा सकते हैं और Razorpay, वॉलेट या COD से भुगतान कर सकते हैं। मैं उत्पाद खोजने या ऑर्डर ट्रैक करने में भी मदद कर सकता हूँ।',
+    quickReplies: {
+      product: ['और दिखाओ', 'मेरा ऑर्डर ट्रैक करो', 'मदद चाहिए'],
+      order: ['दूसरा ऑर्डर ट्रैक करो', 'मदद चाहिए'],
+      support: ['मेरा ऑर्डर ट्रैक करो', 'उत्पाद खोजो'],
+      cart: ['उत्पाद खोजो', 'मेरा ऑर्डर ट्रैक करो', 'मदद चाहिए']
+    }
+  },
+  hinglish: {
+    welcomeMessage: 'Namaste! Main aapki shopping mein help kar sakta hoon. Products search karo, order track karo, ya support lo.',
+    suggestedQuestions: ['1000 ke andar products dikhao', 'Mera order track karo', 'Return kaise karein?'],
+    fallbackMessage: 'Main products search, order tracking, coupon help, aur support ticket banane mein help kar sakta hoon. Try: "mobile under 2000" ya "track my order".',
+    productFound: <span class="fstat-no" title="function not covered" >(c</span>ount, term) =&gt; <span class="cstat-no" title="statement not covered" >`Mujhe "${term}" ke liye ${count} product mile.`,</span>
+    productNotFound: <span class="fstat-no" title="function not covered" >(t</span>erm) =&gt; <span class="cstat-no" title="statement not covered" >`"${term}" ke liye koi product nahi mila. Category, brand, ya price jaise "1000 ke andar" try karo.`,</span>
+    notLoggedInOrders: 'Order track karne ke liye please login karo. Login ke baad My Orders se bhi dekh sakte ho.',
+    noOrders: 'Aapka abhi koi order nahi hai. Products page se shopping start karo.',
+    orderNotFound: 'Woh order nahi mila. Please full order number likho, jaise ORD-12345.',
+    orderTrackingMultiple: 'Aapke multiple orders hain:\n{list}\n\nJis order ka status chahiye, uska order number likho.',
+    orderStatus: <span class="fstat-no" title="function not covered" >(o</span>rder) =&gt; <span class="cstat-no" title="statement not covered" >`Order ${order.orderId || order._id}: status ${order.status || 'pending'} hai, payment ${order.paymentStatus || 'pending'} hai.`,</span>
+    supportTicketCreated: <span class="fstat-no" title="function not covered" >(i</span>d) =&gt; <span class="cstat-no" title="statement not covered" >`Maine support ticket ${id} bana diya hai. Team jaldi reply karegi.`,</span>
+    supportLoginRequired: 'Support ticket banane ke liye please login karo. Aap Support page bhi use kar sakte ho.',
+    cartHelp: 'Aap product pages se cart mein add kar sakte ho, cart mein quantity change kar sakte ho, checkout par coupon apply kar sakte ho, aur Razorpay, wallet, ya COD se payment kar sakte ho. Main products search ya order tracking mein bhi help kar sakta hoon.',
+    quickReplies: {
+      product: ['Aur dikhao', 'Mera order track karo', 'Help chahiye'],
+      order: ['Dusra order track karo', 'Help chahiye'],
+      support: ['Mera order track karo', 'Products search karo'],
+      cart: ['Products search karo', 'Mera order track karo', 'Help chahiye']
+    }
+  }
+};
+&nbsp;
+const FAQS = {
+  en: [
+    { match: /place an order|how.*buy|place order/i, answer: 'To place an order: add products to your cart, open Checkout, choose an address and payment method, then confirm. Payment is verified on the server before the order is confirmed.' },
+    { match: /cancel/i, answer: 'You can cancel an order while it is pending, confirmed, or processing. Open My Orders, select the order, and use Cancel Order. Packed or shipped orders cannot be cancelled.' },
+    { match: /return/i, answer: 'Returns are available for delivered orders. Open the order and start a return request, or create a support ticket if you need help.' },
+    { match: /refund/i, answer: 'Refunds are processed after a return is approved. You can track refund status in your account.' },
+    { match: /coupon/i, answer: 'Apply a coupon on the Cart or Checkout page. The server validates the coupon, discount, and cart total before it is applied.' },
+    { match: /wallet/i, answer: 'You can recharge your wallet with Razorpay and use the main balance at checkout. Promotional cashback has its own spending limit.' },
+    { match: /invoice/i, answer: 'Invoices are generated when an order is packed. Open the order details page and download the invoice PDF.' },
+    { match: /support|contact/i, answer: 'You can create a support ticket here by asking for human support, or use the Support page in your account.' }
+  ],
+  hi: [
+    { match: /order|ऑर्डर|kaise.*order/i, answer: 'ऑर्डर देने के लिए: उत्पाद कार्ट में जोड़ें, चेकआउट खोलें, पता और भुगतान चुनें, फिर कन्फर्म करें। भुगतान सर्वर पर वेरिफाई होता है।' },
+    { match: /cancel|रद्द/i, answer: 'आप pending, confirmed या processing ऑर्डर रद्द कर सकते हैं। My Orders खोलें, ऑर्डर चुनें और Cancel Order इस्तेमाल करें। Packed या shipped ऑर्डर रद्द नहीं होते।' },
+    { match: /return|रिटर्न|वापसी/i, answer: 'Delivered ऑर्डर के लिए रिटर्न उपलब्ध है। ऑर्डर खोलें और रिटर्न रिक्वेस्ट शुरू करें, या सहायता टिकट बनाएं।' },
+    { match: /refund|रिफंड/i, answer: 'रिटर्न approve होने के बाद रिफंड प्रोसेस होता है। आप अपने अकाउंट में रिफंड स्टेटस देख सकते हैं।' },
+    { match: /coupon|कूपन/i, answer: 'कार्ट या चेकआउट पेज पर कूपन लगाएं। सर्वर कूपन, छूट और कार्ट टोटल वेरिफाई करता है।' },
+    { match: /wallet|वॉलेट/i, answer: 'आप Razorpay से वॉलेट रिचार्ज कर सकते हैं और चेकआउट पर मेन बैलेंस इस्तेमाल कर सकते हैं।' },
+    { match: /invoice|इनवॉइस/i, answer: 'ऑर्डर pack होने पर इनवॉइस बनता है। ऑर्डर डिटेल पेज खोलें और PDF डाउनलोड करें।' },
+    { match: /support|सहायता|contact/i, answer: 'आप यहां human support मांगकर टिकट बना सकते हैं या Support पेज इस्तेमाल कर सकते हैं।' }
+  ],
+  hinglish: [
+    { match: /order|kaise.*order/i, answer: 'Order place karne ke liye: products cart mein add karo, Checkout kholo, address aur payment choose karo, phir confirm karo. Payment server par verify hota hai.' },
+    { match: /cancel|rad/i, answer: 'Aap pending, confirmed ya processing order cancel kar sakte ho. My Orders kholo, order choose karo aur Cancel Order use karo. Packed ya shipped orders cancel nahi hote.' },
+    { match: /return/i, answer: 'Delivered orders ke liye returns available hain. Order kholo aur return request start karo, ya support ticket banao.' },
+    { match: /refund/i, answer: 'Return approve hone ke baad refund process hota hai. Aap account mein refund status track kar sakte ho.' },
+    { match: /coupon/i, answer: 'Cart ya Checkout page par coupon apply karo. Server coupon, discount aur cart total verify karta hai.' },
+    { match: /wallet/i, answer: 'Aap Razorpay se wallet recharge kar sakte ho aur checkout par main balance use kar sakte ho.' },
+    { match: /invoice/i, answer: 'Order packed hone par invoice generate hota hai. Order details page kholo aur invoice PDF download karo.' },
+    { match: /support|help|contact/i, answer: 'Aap yahan human support mang kar ticket bana sakte ho, ya Support page use kar sakte ho.' }
+  ]
+};
+&nbsp;
+const SEARCH_ALIASES = {
+  'मोबाइल': 'mobile',
+  'फोन': 'phone',
+  'शर्ट': 'shirt',
+  'टीशर्ट': 'tshirt',
+  'टी शर्ट': 'tshirt',
+  'जूते': 'shoes',
+  'जूता': 'shoes',
+  'जैकेट': 'jacket',
+  'लैपटॉप': 'laptop',
+  'मोबाइल': 'mobile',
+  'कमीज': 'shirt',
+  'पैंट': 'pants',
+  'मुझे': '',
+  'चाहिए': '',
+  'के अंदर': '',
+  'दिखाओ': '',
+  'दिखाओ।': '',
+  'ke andar': '',
+  'ke under': '',
+  'andar': '',
+  'under': '',
+  'mujhe': '',
+  'chahiye': '',
+  'dikhao': '',
+  'dikha': '',
+  'karo': ''
+};
+&nbsp;
+function <span class="fstat-no" title="function not covered" >normalizeLanguage(</span>lang) {
+<span class="cstat-no" title="statement not covered" >  if (!lang) <span class="cstat-no" title="statement not covered" >return null;</span></span>
+  const value = <span class="cstat-no" title="statement not covered" >String(lang).toLowerCase().trim();</span>
+<span class="cstat-no" title="statement not covered" >  if (value === 'hi' || value === 'hindi') <span class="cstat-no" title="statement not covered" >return 'hi';</span></span>
+<span class="cstat-no" title="statement not covered" >  if (value === 'hinglish') <span class="cstat-no" title="statement not covered" >return 'hinglish';</span></span>
+<span class="cstat-no" title="statement not covered" >  if (value === 'en' || value === 'english') <span class="cstat-no" title="statement not covered" >return 'en';</span></span>
+<span class="cstat-no" title="statement not covered" >  return SUPPORTED_LANGUAGES.includes(value) ? value : null;</span>
+}
+&nbsp;
+function <span class="fstat-no" title="function not covered" >detectLanguage(</span>text) {
+  const value = <span class="cstat-no" title="statement not covered" >String(text || '');</span>
+<span class="cstat-no" title="statement not covered" >  if (/[\u0900-\u097F]/.test(value)) <span class="cstat-no" title="statement not covered" >return 'hi';</span></span>
+  const lower = <span class="cstat-no" title="statement not covered" >value.toLowerCase();</span>
+<span class="cstat-no" title="statement not covered" >  if (STRONG_HINGLISH_MARKERS.some(<span class="fstat-no" title="function not covered" >(m</span>arker) =&gt; <span class="cstat-no" title="statement not covered" >new RegExp(`\\b${marker}\\b`, 'i').test(lower))</span>) {</span>
+<span class="cstat-no" title="statement not covered" >    return 'hinglish';</span>
+  }
+<span class="cstat-no" title="statement not covered" >  return 'en';</span>
+}
+&nbsp;
+function <span class="fstat-no" title="function not covered" >normalizeSearchQuery(</span>text) {
+  let result = <span class="cstat-no" title="statement not covered" >String(text || '').toLowerCase();</span>
+<span class="cstat-no" title="statement not covered" >  Object.keys(SEARCH_ALIASES).forEach(<span class="fstat-no" title="function not covered" >(k</span>ey) =&gt; {</span>
+<span class="cstat-no" title="statement not covered" >    result = result.split(key.toLowerCase()).join(SEARCH_ALIASES[key]);</span>
+  });
+<span class="cstat-no" title="statement not covered" >  result = result.replace(/के अंदर/g, ' ').replace(/चाहिए/g, ' ').replace(/ke andar/g, ' ');</span>
+<span class="cstat-no" title="statement not covered" >  return result.replace(/\s+/g, ' ').trim();</span>
+}
+&nbsp;
+function <span class="fstat-no" title="function not covered" >getBundle(</span>lang, settings) {
+  const language = <span class="cstat-no" title="statement not covered" >SUPPORTED_LANGUAGES.includes(lang) ? lang : 'en';</span>
+  const defaults = <span class="cstat-no" title="statement not covered" >DEFAULT_BUNDLES[language];</span>
+  const localized = <span class="cstat-no" title="statement not covered" >settings?.localized &amp;&amp; typeof settings.localized === 'object'</span>
+    ? settings.localized[language] || {}
+    : {};
+<span class="cstat-no" title="statement not covered" >  return {</span>
+    welcomeMessage: localized.welcomeMessage || defaults.welcomeMessage,
+    suggestedQuestions: Array.isArray(localized.suggestedQuestions) &amp;&amp; localized.suggestedQuestions.length
+      ? localized.suggestedQuestions
+      : (Array.isArray(settings?.suggestedQuestions) &amp;&amp; settings.suggestedQuestions.length &amp;&amp; language === 'en'
+        ? settings.suggestedQuestions
+        : defaults.suggestedQuestions),
+    fallbackMessage: localized.fallbackMessage || defaults.fallbackMessage,
+    productFound: defaults.productFound,
+    productNotFound: defaults.productNotFound,
+    notLoggedInOrders: defaults.notLoggedInOrders,
+    noOrders: defaults.noOrders,
+    orderNotFound: defaults.orderNotFound,
+    orderTrackingMultiple: defaults.orderTrackingMultiple,
+    orderStatus: defaults.orderStatus,
+    supportTicketCreated: defaults.supportTicketCreated,
+    supportLoginRequired: defaults.supportLoginRequired,
+    cartHelp: defaults.cartHelp,
+    quickReplies: defaults.quickReplies,
+    faqs: Array.isArray(localized.faqs) &amp;&amp; localized.faqs.length ? localized.faqs : FAQS[language]
+  };
+}
+&nbsp;
+module.exports = {
+  SUPPORTED_LANGUAGES,
+  DEFAULT_LANGUAGE: 'en',
+  normalizeLanguage,
+  detectLanguage,
+  normalizeSearchQuery,
+  getBundle
+};
+&nbsp;</pre></td></tr></table></pre>
+
+                <div class='push'></div><!-- for sticky footer -->
+            </div><!-- /wrapper -->
+            <div class='footer quiet pad2 space-top1 center small'>
+                Code coverage generated by
+                <a href="https://istanbul.js.org/" target="_blank" rel="noopener noreferrer">istanbul</a>
+                at 2026-12-21T19:25:53.940Z
+            </div>
+        <script src="../../prettify.js"></script>
+        <script>
+            window.onload = function () {
+                prettyPrint();
+            };
+        </script>
+        <script src="../../sorter.js"></script>
+        <script src="../../block-navigation.js"></script>
+    </body>
+</html>
+    

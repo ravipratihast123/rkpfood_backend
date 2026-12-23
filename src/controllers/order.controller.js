@@ -1,0 +1,175 @@
+/**
+ * @file Order Controller
+ */
+const catchAsync = require('../utils/catchAsync');
+const ApiResponse = require('../utils/apiResponse');
+const orderService = require('../services/order.service');
+const paymentService = require('../services/payment.service');
+const invoiceService = require('../services/invoice.service');
+const { Seller } = require('../models');
+const { emitToUser, emitToAdmins } = require('../sockets');
+
+const resolveActorSellerId = async (req) => {
+  if (req.seller?._id) return req.seller._id;
+  if (req.user?.role === 'seller') {
+    const seller = await Seller.findOne({ userId: req.user._id }).select('_id').lean();
+    return seller?._id || null;
+  }
+  return null;
+};
+
+const createOrder = catchAsync(async (req, res) => {
+  let order = await orderService.createOrder(req.user._id, req.body);
+
+  if (req.body.paymentMethod === 'razorpay') {
+    if (req.body.razorpayOrderId && req.body.razorpayPaymentId && req.body.razorpaySignature) {
+      const result = await paymentService.processOrderPayment(order._id, {
+        razorpayOrderId: req.body.razorpayOrderId,
+        razorpayPaymentId: req.body.razorpayPaymentId,
+        razorpaySignature: req.body.razorpaySignature
+      });
+      order = result.order;
+      emitToUser(req.user._id.toString(), 'order_confirmed', { orderId: order.orderId });
+      emitToAdmins('new_order', { orderId: order.orderId });
+      return ApiResponse.success(res, 'Order placed and payment verified', order, 201);
+    }
+
+    const origin = `${req.protocol}://${req.get('host')}`;
+    const rzpOrder = await paymentService.createRazorpayOrder(
+      order.total,
+      'INR',
+      order.orderId,
+      { orderId: order._id.toString() },
+      {
+        userId: req.user._id,
+        orderId: order._id,
+        origin,
+        description: `Order ${order.orderId}`,
+        prefill: {
+          name: req.user.name || '',
+          email: req.user.email || '',
+          contact: req.user.phone || ''
+        }
+      }
+    );
+    return ApiResponse.success(res, 'Order created, payment required', {
+      order,
+      razorpayOrderId: rzpOrder.id,
+      amount: order.total,
+      currency: rzpOrder.currency,
+      keyId: rzpOrder.keyId,
+      checkoutUrl: rzpOrder.checkoutUrl,
+      checkoutSessionToken: rzpOrder.sessionToken
+    }, 201);
+  }
+
+  emitToAdmins('new_order', { orderId: order.orderId });
+  ApiResponse.success(res, 'Order placed successfully', order, 201);
+});
+
+const verifyPayment = catchAsync(async (req, res) => {
+  const { razorpayOrderId, razorpayPaymentId, razorpaySignature, orderId } = req.body;
+  const result = await paymentService.processOrderPayment(orderId, { razorpayOrderId, razorpayPaymentId, razorpaySignature });
+
+  emitToUser(req.user._id.toString(), 'order_confirmed', { orderId: result.order.orderId });
+  emitToAdmins('new_order', { orderId: result.order.orderId });
+
+  ApiResponse.success(res, 'Payment verified and order confirmed', result);
+});
+
+const getUserOrders = catchAsync(async (req, res) => {
+  const { status, startDate, endDate } = req.query;
+  const result = await orderService.getUserOrders(req.user._id, { status, startDate, endDate }, req.query);
+  ApiResponse.success(res, 'Orders fetched', result.orders, 200, result.pagination);
+});
+
+const getOrderById = catchAsync(async (req, res) => {
+  const order = await orderService.getOrderById(req.params.id, req.user._id);
+  ApiResponse.success(res, 'Order fetched', order);
+});
+
+const getOrderByOrderId = catchAsync(async (req, res) => {
+  const order = await orderService.getOrderByOrderId(req.params.orderId);
+  ApiResponse.success(res, 'Order fetched', order);
+});
+
+const updatePaymentStatus = catchAsync(async (req, res) => {
+  const { paymentStatus } = req.body;
+  const order = await orderService.updatePaymentStatus(req.params.id, paymentStatus, req.user._id);
+  ApiResponse.success(res, 'Payment status updated', order);
+});
+
+const cancelOrder = catchAsync(async (req, res) => {
+  const order = await orderService.cancelOrder(req.params.id, req.user._id, req.body.reason);
+  if (order.user) {
+    emitToUser(order.user.toString(), 'order_update', {
+      orderId: order.orderId || order._id.toString(),
+      status: order.status
+    });
+  }
+  ApiResponse.success(res, 'Order cancelled', order);
+});
+
+const getSellerOrders = catchAsync(async (req, res) => {
+  const { status, startDate, endDate } = req.query;
+  const result = await orderService.getSellerOrders(req.seller._id, { status, startDate, endDate }, req.query);
+  ApiResponse.success(res, 'Seller orders fetched', result.orders, 200, result.pagination);
+});
+
+const updateOrderStatus = catchAsync(async (req, res) => {
+  const sellerId = await resolveActorSellerId(req);
+
+  if (req.body.status === 'packed') {
+    const packed = await invoiceService.packOrderAndGenerateInvoices(req.params.id, {
+      actorId: req.user._id,
+      actorRole: req.user.role,
+      sellerId,
+      note: req.body.note
+    });
+    const responsePayload = (packed.subOrders && packed.subOrders.length === 1 && String(packed.subOrders[0]._id) === String(req.params.id))
+      ? packed.subOrders[0].toObject()
+      : packed.order.toObject();
+    responsePayload.invoices = packed.invoices;
+    return ApiResponse.success(res, 'Order packed and invoice generated', responsePayload);
+  }
+
+  const order = await orderService.updateOrderStatus(req.params.id, req.body.status, req.body.note, req.user._id);
+
+  // The target may be an order or a seller sub-order; both carry a user.
+  if (order.user) {
+    emitToUser(order.user.toString(), 'order_update', {
+      orderId: order.orderId || order._id.toString(),
+      status: order.status
+    });
+  }
+
+  ApiResponse.success(res, 'Order status updated', order);
+});
+
+const packOrder = catchAsync(async (req, res) => {
+  const sellerId = await resolveActorSellerId(req);
+  const packed = await invoiceService.packOrderAndGenerateInvoices(req.params.orderId, {
+    actorId: req.user._id,
+    actorRole: req.user.role,
+    sellerId,
+    note: req.body?.note
+  });
+
+  ApiResponse.success(res, 'Order packed and invoice generated', {
+    order: packed.order,
+    subOrders: packed.subOrders,
+    invoices: packed.invoices
+  });
+});
+
+const getAllOrders = catchAsync(async (req, res) => {
+  const { status, paymentStatus, paymentMethod, userId, startDate, endDate } = req.query;
+  const result = await orderService.getAllOrders({ status, paymentStatus, paymentMethod, userId, startDate, endDate }, req.query);
+  ApiResponse.success(res, 'All orders fetched', result.orders, 200, result.pagination);
+});
+
+module.exports = {
+  createOrder, verifyPayment, getUserOrders, getOrderById, getOrderByOrderId,
+  cancelOrder, getSellerOrders, updateOrderStatus, packOrder, getAllOrders,
+  updatePaymentStatus
+};
