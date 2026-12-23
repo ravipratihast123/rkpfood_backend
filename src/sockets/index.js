@@ -143,7 +143,7 @@ const initializeSocket = (server) => {
         const orderId = payload && (payload.orderId || payload.order || payload.subOrderId);
         const tracking = require('../services/deliveryTracking.service');
         const { User } = require('../models');
-        const user = await User.findById(socket.userId).select('_id role isActive isBlocked');
+        const user = await User.findById(socket.userId).select('_id role isActive isBlocked').lean();
         if (!user || !user.isActive || user.isBlocked) {
           return respond(ack, { success: false, code: 'FORBIDDEN', message: 'Not authorized' });
         }
