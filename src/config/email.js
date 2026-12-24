@@ -20,6 +20,10 @@ const transporter = nodemailer.createTransport({
   pool: true,
   maxConnections: 5,
   maxMessages: 100,
+  // Fail fast when SMTP is slow or unreachable so API requests do not hang.
+  connectionTimeout: 15000,
+  greetingTimeout: 10000,
+  socketTimeout: 20000,
   tls: {
     rejectUnauthorized: config.isProduction
   }
