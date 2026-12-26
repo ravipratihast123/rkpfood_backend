@@ -24,7 +24,7 @@ const verifyFirebaseToken = async (req, res, next) => {
     if (error.code === 'auth/id-token-expired') {
       return ApiResponse.error(res, 'Firebase token has expired. Please re-authenticate.', 401, 'TOKEN_EXPIRED');
     }
-    return ApiResponse.error(res, 'Invalid Firebase token: ' + error.message, 401, 'INVALID_TOKEN');
+    return ApiResponse.error(res, 'Invalid Firebase token.', 401, 'INVALID_TOKEN');
   }
 };
 
@@ -137,24 +137,28 @@ const attachSeller = async (req, res, next) => {
  */
 const requirePermission = (...permissions) => {
   return async (req, res, next) => {
-    if (!req.user) {
-      return ApiResponse.error(res, 'Authentication required.', 401, 'AUTH_REQUIRED');
+    try {
+      if (!req.user) {
+        return ApiResponse.error(res, 'Authentication required.', 401, 'AUTH_REQUIRED');
+      }
+      // Super admin has all permissions
+      if (req.user.role === 'super_admin') {
+        return next();
+      }
+      // For other admin roles, check granular permissions from Staff model or user metadata
+      const { Staff } = require('../models');
+      const staff = await Staff.findOne({ user: req.user._id, isActive: true });
+      if (!staff) {
+        return ApiResponse.error(res, 'Staff record not found.', 403, 'FORBIDDEN');
+      }
+      const hasPermission = permissions.every((p) => staff.permissions.includes(p));
+      if (!hasPermission) {
+        return ApiResponse.error(res, 'You do not have the required permissions.', 403, 'INSUFFICIENT_PERMISSIONS');
+      }
+      next();
+    } catch (error) {
+      next(error);
     }
-    // Super admin has all permissions
-    if (req.user.role === 'super_admin') {
-      return next();
-    }
-    // For other admin roles, check granular permissions from Staff model or user metadata
-    const { Staff } = require('../models');
-    const staff = await Staff.findOne({ user: req.user._id, isActive: true });
-    if (!staff) {
-      return ApiResponse.error(res, 'Staff record not found.', 403, 'FORBIDDEN');
-    }
-    const hasPermission = permissions.every((p) => staff.permissions.includes(p));
-    if (!hasPermission) {
-      return ApiResponse.error(res, 'You do not have the required permissions.', 403, 'INSUFFICIENT_PERMISSIONS');
-    }
-    next();
   };
 };
 

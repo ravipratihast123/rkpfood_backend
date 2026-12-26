@@ -5,7 +5,12 @@ const BASE = 'http://127.0.0.1:5000';
 const TEST_FILE = path.join(__dirname, 'test-doc.png');
 // minimal 1x1 png
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Zx2kAAAAASUVORK5CYII=', 'base64');
+// This live test resets and rewrites the KYC data of an existing seller.
+// Run it only on a test database: RUN_LIVE_KYC_E2E=1 npx jest tests/kycE2E.test.js
+const describeLive = process.env.RUN_LIVE_KYC_E2E === '1' ? describe : describe.skip;
+
 beforeAll(async () => {
+  if (process.env.RUN_LIVE_KYC_E2E !== '1') return;
   fs.writeFileSync(TEST_FILE, PNG);
   const mongoose = require('mongoose');
   if (mongoose.connection.readyState === 0) {
@@ -21,7 +26,7 @@ beforeAll(async () => {
 });
 afterAll(() => { try { fs.unlinkSync(TEST_FILE); } catch (e) {} });
 
-describe('KYC E2E', () => {
+describeLive('KYC E2E', () => {
   let sellerToken, adminToken, sellerUserId, sellerId;
 
   test('seller login', async () => {

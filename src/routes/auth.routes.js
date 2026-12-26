@@ -5,6 +5,7 @@ const router = require('express').Router();
 const authController = require('../controllers/auth.controller');
 const adminRegistrationController = require('../controllers/adminRegistration.controller');
 const { verifyJWT } = require('../middleware/auth.middleware');
+const { authLimiter } = require('../middleware/rateLimiter.middleware');
 const rateLimit = require('express-rate-limit');
 
 const otpLimiter = rateLimit({
@@ -17,9 +18,9 @@ const otpLimiter = rateLimit({
 const validate = require('../middleware/validate.middleware');
 const authValidator = require('../validators/auth.validator');
 
-router.post('/register', validate(authValidator.register), authController.register);
-router.post('/login', validate(authValidator.login), authController.login);
-router.post('/firebase-login', validate(authValidator.firebaseLogin), authController.firebaseLogin);
+router.post('/register', authLimiter, validate(authValidator.register), authController.register);
+router.post('/login', authLimiter, validate(authValidator.login), authController.login);
+router.post('/firebase-login', authLimiter, validate(authValidator.firebaseLogin), authController.firebaseLogin);
 router.post('/forgot-password', authController.forgotPassword);
 router.post('/forgot-password/send-otp', otpLimiter, authController.sendPasswordResetOtp);
 router.post('/forgot-password/verify-otp', otpLimiter, authController.verifyPasswordResetOtp);
@@ -29,7 +30,7 @@ router.post('/forgot-password/reset', otpLimiter, authController.resetPasswordWi
 router.post('/admin/register/send-otp', otpLimiter, adminRegistrationController.sendOtp);
 router.post('/admin/register/verify-otp', otpLimiter, adminRegistrationController.verifyOtp);
 router.post('/admin/register/complete', otpLimiter, adminRegistrationController.completeRegistration);
-router.post('/reset-password', authController.resetPassword);
+router.post('/reset-password', otpLimiter, authController.resetPassword);
 router.post('/refresh', validate(authValidator.refreshToken), authController.refreshToken);
 router.post('/refresh-token', validate(authValidator.refreshToken), authController.refreshToken);
 router.post('/change-password', verifyJWT, validate(authValidator.changePassword), authController.changePassword);
