@@ -11,6 +11,7 @@ router.use(verifyJWT);
 router.post('/image', uploadSingleImage, handleMulterError, uploadController.uploadImage);
 router.post('/images', uploadMultipleImages, handleMulterError, uploadController.uploadMultipleImages);
 router.post('/document', uploadSingleDocument, handleMulterError, uploadController.uploadDocument);
+router.post('/file', uploadSingleDocument, handleMulterError, uploadController.uploadFile);
 router.delete('/image', uploadController.deleteImage);
 router.delete('/images', uploadController.deleteMultipleImages);
 

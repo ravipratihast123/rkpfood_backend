@@ -275,7 +275,7 @@ const loginWithEmailPassword = async (email, password, fcmToken, deviceInfo = 'u
   }
 
   const user = await User.findOne({
-    $or: [{ email: normalizedEmail }, { username: identifier }]
+    $or: [{ email: normalizedEmail }, { username: normalizedEmail }]
   }).select('+password');
   if (!user) {
     throw ApiError.unauthorized('Invalid email or password');
@@ -317,9 +317,28 @@ const changePassword = async (userId, currentPassword, newPassword) => {
   if (!user) throw ApiError.notFound('User not found');
 
   if (user.password) {
+    if (!currentPassword) {
+      throw ApiError.badRequest('Current password is required');
+    }
     const isMatch = await user.comparePassword(currentPassword);
     if (!isMatch) {
       throw ApiError.badRequest('Incorrect current password');
+    }
+    if (currentPassword === newPassword) {
+      throw ApiError.badRequest('New password must be different from your current password');
+    }
+  }
+
+  if (user.mustChangePassword) {
+    const strongOk =
+      newPassword.length >= 8 &&
+      /[A-Z]/.test(newPassword) &&
+      /[a-z]/.test(newPassword) &&
+      /[0-9]/.test(newPassword);
+    if (!strongOk) {
+      throw ApiError.badRequest(
+        'New password must be at least 8 characters and include uppercase, lowercase, and a number'
+      );
     }
   }
 
@@ -328,12 +347,20 @@ const changePassword = async (userId, currentPassword, newPassword) => {
   await user.save();
   await revokeAllUserSessions(user._id, 'password_changed');
 
-  // Issue a fresh session so the client stays authenticated after password change.
+  const safeUser = user.toObject();
+  delete safeUser.password;
+
+  // Issue a fresh session so the client stays authenticated with old temp tokens revoked.
   try {
     const session = await createAuthSession(user, { deviceInfo: 'password_change' });
-    return { token: session.token, refreshToken: session.refreshToken, sessionId: session.sessionId };
+    return {
+      user: safeUser,
+      token: session.token,
+      refreshToken: session.refreshToken,
+      sessionId: session.sessionId
+    };
   } catch (e) {
-    return true;
+    return { user: safeUser };
   }
 };
 

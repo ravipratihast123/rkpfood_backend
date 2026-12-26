@@ -48,6 +48,7 @@ router.post('/staff', requireRole('admin', 'super_admin'), validate(adminValidat
 // Delivery Partners
 router.get('/delivery-partners', adminController.listDeliveryPartners);
 router.post('/delivery-partners', requireRole('admin', 'super_admin'), adminController.createDeliveryPartner);
+router.post('/delivery-partners/:id/resend-invitation', requireRole('admin', 'super_admin'), adminController.resendDeliveryPartnerInvitation);
 router.post('/delivery-partners/:id/reset-password', requireRole('admin', 'super_admin'), adminController.resetDeliveryPartnerPassword);
 router.put('/delivery-partners/:id/status', requireRole('admin', 'super_admin'), adminController.setDeliveryPartnerStatus);
 

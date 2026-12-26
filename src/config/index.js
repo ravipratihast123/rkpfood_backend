@@ -60,14 +60,17 @@ const config = {
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
   },
 
-  // SMTP Email configuration
+  // Email configuration (SMTP, or Brevo HTTPS API when BREVO_API_KEY is set)
   email: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
     port: parseInt(process.env.SMTP_PORT, 10) || 587,
     secure: parseInt(process.env.SMTP_PORT, 10) === 465,
     user: process.env.SMTP_USER || '',
     password: process.env.SMTP_PASSWORD || '',
-    from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>'
+    from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>',
+    // HTTPS API over port 443. Needed on Render free web services, which block SMTP ports.
+    apiKey: process.env.BREVO_API_KEY || '',
+    apiUrl: process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email'
   },
 
   // Client and Service URLs
@@ -75,6 +78,7 @@ const config = {
     client: process.env.CLIENT_URL || 'http://localhost:3000',
     seller: process.env.SELLER_URL || 'http://localhost:3001',
     admin: process.env.ADMIN_URL || 'http://localhost:3002',
+    delivery: process.env.DELIVERY_APP_URL || process.env.DELIVERY_URL || process.env.CLIENT_URL || 'http://localhost:3003',
     website: process.env.WEBSITE_URL || 'http://localhost:5173',
     backend: process.env.BACKEND_URL || 'http://localhost:5000'
   },

@@ -142,6 +142,37 @@ const uploadDocument = async (file, folder = 'documents') => {
   });
 };
 
+const uploadFile = async (file, folder = 'product-attributes') => {
+  if (!file || !file.buffer) {
+    throw ApiError.badRequest('No file provided');
+  }
+
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: `ecommerce/${folder}`,
+        resource_type: 'auto'
+      },
+      (error, result) => {
+        if (error) {
+          logger.error('Cloudinary file upload failed:', error);
+          reject(ApiError.internal('File upload failed'));
+          return;
+        }
+        resolve({
+          publicId: result.public_id,
+          secureUrl: result.secure_url,
+          format: result.format,
+          bytes: result.bytes,
+          originalName: file.originalname || null,
+          resourceType: result.resource_type
+        });
+      }
+    );
+    stream.end(file.buffer);
+  });
+};
+
 const validatePdfBuffer = (buffer) => {
   if (!Buffer.isBuffer(buffer) || buffer.length < 100) {
     return false;
@@ -199,6 +230,7 @@ module.exports = {
   deleteImage,
   deleteMultipleImages,
   uploadDocument,
+  uploadFile,
   validatePdfBuffer,
   uploadRawPdfBuffer
 };

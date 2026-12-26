@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { SubOrder, DeliveryMan, User, Seller, Order } = require('../models');
+const { SubOrder, DeliveryMan, User, Seller, Order, PlatformSettings, RefreshSession } = require('../models');
+const config = require('../config');
 const ApiError = require('../utils/apiError');
 const { razorpay } = require('../config/razorpay');
 const notificationService = require('./notification.service');
@@ -900,22 +901,67 @@ const failDelivery = async (subOrderId, userId, reason) => {
   return sub;
 };
 
-const adminListDeliveryMen = async () => {
-  const list = await DeliveryMan.find({})
-    .populate('user', 'name email role isActive isBlocked lastLogin')
-    .sort({ createdAt: -1 })
-    .lean();
+const adminListDeliveryMen = async (query = {}) => {
+  const { page, limit, skip } = getPagination(query);
+  const filter = {};
 
-  // Attach live active assignment counts for admin monitoring.
-  const counts = await SubOrder.aggregate([
-    { $match: { deliveryMan: { $ne: null }, deliveryStatus: { $in: ACTIVE_DELIVERY_STATUSES } } },
-    { $group: { _id: '$deliveryMan', activeAssignments: { $sum: 1 } } }
+  if (query.status === 'active') filter.isActive = true;
+  else if (query.status === 'inactive') filter.isActive = false;
+
+  if (query.invitationStatus && ['pending', 'sent', 'failed'].includes(query.invitationStatus)) {
+    filter.invitationStatus = query.invitationStatus;
+  }
+
+  if (query.search && String(query.search).trim()) {
+    const escaped = String(query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'i');
+    filter.$or = [{ name: regex }, { email: regex }, { phone: regex }, { vehicleNumber: regex }];
+  }
+
+  const [list, total, counts] = await Promise.all([
+    DeliveryMan.find(filter)
+      .populate('user', 'name email username role isActive isBlocked mustChangePassword lastLogin profileImage createdAt')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    DeliveryMan.countDocuments(filter),
+    SubOrder.aggregate([
+      { $match: { deliveryMan: { $ne: null } } },
+      {
+        $group: {
+          _id: '$deliveryMan',
+          totalAssignments: { $sum: 1 },
+          activeAssignments: {
+            $sum: { $cond: [{ $in: ['$deliveryStatus', ACTIVE_DELIVERY_STATUSES] }, 1, 0] }
+          },
+          completedDeliveries: {
+            $sum: { $cond: [{ $eq: ['$deliveryStatus', 'delivered'] }, 1, 0] }
+          },
+          failedDeliveries: {
+            $sum: { $cond: [{ $eq: ['$deliveryStatus', 'failed'] }, 1, 0] }
+          }
+        }
+      }
+    ])
   ]);
-  const countMap = new Map(counts.map((c) => [String(c._id), c.activeAssignments]));
-  return list.map((dm) => ({
-    ...dm,
-    activeAssignments: countMap.get(String(dm._id)) || 0
-  }));
+
+  const countMap = new Map(counts.map((c) => [String(c._id), c]));
+  const partners = list.map((dm) => {
+    const live = countMap.get(String(dm._id)) || {};
+    return {
+      ...dm,
+      activeAssignments: live.activeAssignments || 0,
+      totalAssignments: live.totalAssignments || 0,
+      completedDeliveries: live.completedDeliveries || dm.stats?.completedDeliveries || 0,
+      failedDeliveries: live.failedDeliveries || dm.stats?.failedDeliveries || 0
+    };
+  });
+
+  return {
+    partners,
+    pagination: calculatePagination(page, limit, total)
+  };
 };
 
 const listActivePartners = async () => {
@@ -1157,78 +1203,285 @@ const adminPartnerPerformance = async () => {
   }).sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name));
 };
 
-const generateCredentials = async () => {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  let email = '';
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const id = crypto.randomBytes(4).toString('hex');
-    email = `delivery.${id}@ecommerce.com`;
-    const exists = await User.findOne({ email }).lean();
-    if (!exists) break;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PHONE_REGEX = /^[0-9+\-\s()]{7,20}$/;
+
+const revokePartnerSessions = async (userId, reason = 'admin_action') => {
+  try {
+    await RefreshSession.updateMany(
+      { user: userId, revokedAt: null },
+      { $set: { revokedAt: new Date(), revokeReason: reason } }
+    );
+  } catch (err) {
+    logger.warn(`Could not revoke sessions for user ${userId}: ${err.message}`);
   }
-  let password = '';
-  for (let i = 0; i < 10; i++) {
-    password += alphabet[crypto.randomInt(0, alphabet.length)];
+};
+
+/**
+ * Generate a cryptographically secure 8-character temporary password
+ * containing uppercase letters, lowercase letters, and numbers.
+ */
+const generateSecureTemporaryPassword = (avoidValues = [], length = 8) => {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = `${upper}${lower}${digits}`;
+  const blocked = avoidValues
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase().trim())
+    .filter((v) => v.length >= 3);
+
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const chars = [
+      upper[crypto.randomInt(0, upper.length)],
+      lower[crypto.randomInt(0, lower.length)],
+      digits[crypto.randomInt(0, digits.length)]
+    ];
+    while (chars.length < length) {
+      chars.push(all[crypto.randomInt(0, all.length)]);
+    }
+    // Fisher-Yates shuffle using crypto.randomInt
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(0, i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    const candidate = chars.join('');
+    const lowerCandidate = candidate.toLowerCase();
+    const overlapsPersonalData = blocked.some(
+      (b) => lowerCandidate === b || (b.length >= 4 && lowerCandidate.includes(b))
+    );
+    if (!overlapsPersonalData) return candidate;
   }
-  return { email, password };
+
+  throw ApiError.internal('Unable to generate a secure temporary password');
+};
+
+const getCompanyBrandingSettings = async () => {
+  try {
+    return await PlatformSettings.findOne({ key: 'company' }).lean();
+  } catch (_) {
+    return null;
+  }
+};
+
+const normalizeProfileImage = (raw) => {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const secureUrl = raw.secureUrl || raw.url || null;
+  if (!secureUrl) return undefined;
+  return {
+    publicId: raw.publicId || null,
+    secureUrl: String(secureUrl).trim()
+  };
 };
 
 const createDeliveryPartner = async (data, createdBy = null) => {
   const name = (data.name || '').toString().trim();
-  if (name.length < 2) throw ApiError.badRequest('Name is required');
+  if (name.length < 2) {
+    throw ApiError.badRequest('Full name is required (minimum 2 characters)');
+  }
+
+  const normalizedEmail = (data.email || '').toString().trim().toLowerCase();
+  if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+    throw ApiError.badRequest('Please provide a valid email address');
+  }
+  if (normalizedEmail.length > 254) {
+    throw ApiError.badRequest('Email address is too long');
+  }
+
   const phone = data.phone ? String(data.phone).trim() : undefined;
-  const { email, password } = await generateCredentials();
+  if (phone && !PHONE_REGEX.test(phone)) {
+    throw ApiError.badRequest('Please provide a valid mobile number');
+  }
 
-  const user = await User.create({
+  // Enforce duplicate check across both email and username in User and DeliveryMan
+  const [existingUser, existingDm] = await Promise.all([
+    User.findOne({
+      $or: [{ email: normalizedEmail }, { username: normalizedEmail }]
+    }).lean(),
+    DeliveryMan.findOne({ email: normalizedEmail }).lean()
+  ]);
+  if (existingUser || existingDm) {
+    throw ApiError.conflict('An account with this email address already exists');
+  }
+
+  const isActive = data.isActive !== false && data.status !== 'inactive';
+  const profileImage = normalizeProfileImage(data.profileImage);
+  const temporaryPassword = generateSecureTemporaryPassword(
+    [name, normalizedEmail, phone],
+    8
+  );
+
+  // Username is always the exact normalized email address.
+  let user;
+  let dm;
+  try {
+    user = await User.create({
+      name,
+      email: normalizedEmail,
+      username: normalizedEmail,
+      password: temporaryPassword,
+      phone,
+      profileImage: profileImage || undefined,
+      role: 'delivery_man',
+      isEmailVerified: true,
+      isActive,
+      isBlocked: false,
+      mustChangePassword: true
+    });
+
+    dm = await DeliveryMan.create({
+      user: user._id,
+      name,
+      phone,
+      email: normalizedEmail,
+      profileImage: profileImage || undefined,
+      vehicleType: (data.vehicleType || 'bike').toString().trim() || 'bike',
+      vehicleNumber: data.vehicleNumber ? String(data.vehicleNumber).trim() : undefined,
+      isActive,
+      isAvailable: data.isAvailable !== false && isActive,
+      invitationStatus: 'pending',
+      createdBy
+    });
+  } catch (err) {
+    if (user && !dm) {
+      await User.deleteOne({ _id: user._id }).catch(() => {});
+    }
+    if (err && err.code === 11000) {
+      throw ApiError.conflict('An account with this email address already exists');
+    }
+    throw err;
+  }
+
+  // Send real credentials email via existing Nodemailer service (plaintext password never persisted or returned)
+  const companySettings = await getCompanyBrandingSettings();
+  const loginUrl = config.urls.delivery || config.urls.client;
+  const emailResult = await emailService.sendDeliveryManCredentialsEmail({
     name,
-    email,
-    password,
-    phone,
-    role: 'delivery_man',
-    isEmailVerified: true,
-    isActive: true
+    email: normalizedEmail,
+    password: temporaryPassword,
+    loginUrl,
+    companySettings,
+    isResend: false,
+    isReset: false
   });
 
-  const dm = await DeliveryMan.create({
-    user: user._id,
-    name,
-    phone,
-    email,
-    vehicleType: (data.vehicleType || 'bike').toString(),
-    vehicleNumber: data.vehicleNumber ? String(data.vehicleNumber).trim() : undefined,
-    isActive: data.isActive !== false,
-    isAvailable: data.isAvailable !== false,
-    createdBy
-  });
+  const attemptTime = new Date();
+  dm.invitationStatus = emailResult.success ? 'sent' : 'failed';
+  dm.invitationLastAttemptAt = attemptTime;
+  dm.invitationAttempts = 1;
+  if (emailResult.success) {
+    dm.invitationSentAt = attemptTime;
+    dm.invitationError = null;
+  } else {
+    dm.invitationError = emailResult.error || 'Email delivery failed';
+  }
+  await dm.save();
 
+  const populatedDm = await DeliveryMan.findById(dm._id)
+    .populate('user', 'name email username role isActive isBlocked mustChangePassword lastLogin profileImage createdAt')
+    .lean();
+
+  // Security: NEVER return plaintext password in API response
   return {
-    deliveryMan: dm,
-    credentials: { email, password }
+    deliveryMan: {
+      ...populatedDm,
+      activeAssignments: 0,
+      totalAssignments: 0,
+      completedDeliveries: 0,
+      failedDeliveries: 0
+    },
+    invitation: {
+      sent: emailResult.success,
+      status: dm.invitationStatus,
+      sentAt: dm.invitationSentAt,
+      error: emailResult.success ? null : dm.invitationError
+    }
+  };
+};
+
+const sendFreshTempPasswordToPartner = async (deliveryManId, { isResend = false, isReset = false } = {}) => {
+  const dm = await DeliveryMan.findById(deliveryManId);
+  if (!dm) throw ApiError.notFound('Delivery partner not found');
+
+  const user = await User.findById(dm.user).select('+password');
+  if (!user) throw ApiError.notFound('Linked user account not found');
+  if (user.role !== 'delivery_man') {
+    throw ApiError.badRequest('Linked user is not a delivery partner account');
+  }
+
+  const temporaryPassword = generateSecureTemporaryPassword(
+    [user.name, user.email, user.phone],
+    8
+  );
+
+  user.password = temporaryPassword;
+  user.mustChangePassword = true;
+  await user.save();
+  await revokePartnerSessions(user._id, isReset ? 'admin_password_reset' : 'invitation_resent');
+
+  const companySettings = await getCompanyBrandingSettings();
+  const loginUrl = config.urls.delivery || config.urls.client;
+  const emailResult = await emailService.sendDeliveryManCredentialsEmail({
+    name: dm.name || user.name,
+    email: user.email,
+    password: temporaryPassword,
+    loginUrl,
+    companySettings,
+    isResend,
+    isReset
+  });
+
+  const attemptTime = new Date();
+  dm.invitationStatus = emailResult.success ? 'sent' : 'failed';
+  dm.invitationLastAttemptAt = attemptTime;
+  dm.invitationAttempts = (dm.invitationAttempts || 0) + 1;
+  if (emailResult.success) {
+    dm.invitationSentAt = attemptTime;
+    dm.invitationError = null;
+  } else {
+    dm.invitationError = emailResult.error || 'Email delivery failed';
+  }
+  await dm.save();
+
+  const populatedDm = await DeliveryMan.findById(dm._id)
+    .populate('user', 'name email username role isActive isBlocked mustChangePassword lastLogin profileImage createdAt')
+    .lean();
+
+  // Security: NEVER return plaintext password in API response
+  return {
+    deliveryMan: populatedDm,
+    email: user.email,
+    invitation: {
+      sent: emailResult.success,
+      status: dm.invitationStatus,
+      sentAt: dm.invitationSentAt,
+      error: emailResult.success ? null : dm.invitationError
+    }
   };
 };
 
 const resetDeliveryPartnerPassword = async (deliveryManId) => {
-  const dm = await DeliveryMan.findById(deliveryManId);
-  if (!dm) throw ApiError.notFound('Delivery partner not found');
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  let password = '';
-  for (let i = 0; i < 10; i++) {
-    password += alphabet[crypto.randomInt(0, alphabet.length)];
-  }
-  const user = await User.findById(dm.user).select('+password');
-  if (!user) throw ApiError.notFound('User not found');
-  user.password = password;
-  await user.save();
-  return { email: user.email, password };
+  return sendFreshTempPasswordToPartner(deliveryManId, { isReset: true });
+};
+
+const resendDeliveryPartnerInvitation = async (deliveryManId) => {
+  return sendFreshTempPasswordToPartner(deliveryManId, { isResend: true });
 };
 
 const setDeliveryPartnerActive = async (deliveryManId, isActive) => {
   const dm = await DeliveryMan.findById(deliveryManId);
   if (!dm) throw ApiError.notFound('Delivery partner not found');
-  dm.isActive = Boolean(isActive);
+  const activeFlag = Boolean(isActive);
+  dm.isActive = activeFlag;
+  if (!activeFlag) dm.isAvailable = false;
   await dm.save();
-  await User.findByIdAndUpdate(dm.user, { isActive: Boolean(isActive) });
-  return dm;
+  await User.findByIdAndUpdate(dm.user, { isActive: activeFlag });
+  if (!activeFlag) {
+    await revokePartnerSessions(dm.user, 'account_deactivated');
+  }
+  return DeliveryMan.findById(dm._id)
+    .populate('user', 'name email username role isActive isBlocked mustChangePassword lastLogin profileImage createdAt')
+    .lean();
 };
 
 module.exports = {
@@ -1239,7 +1492,9 @@ module.exports = {
   adminPartnerPerformance,
   createDeliveryPartner,
   resetDeliveryPartnerPassword,
+  resendDeliveryPartnerInvitation,
   setDeliveryPartnerActive,
+  generateSecureTemporaryPassword,
   getDeliveryManByUser,
   listAssigned,
   listHistory,

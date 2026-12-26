@@ -77,6 +77,14 @@ const requireRole = (...roles) => {
     if (!roles.includes(req.user.role)) {
       return ApiResponse.error(res, 'You do not have permission to access this resource.', 403, 'FORBIDDEN');
     }
+    if (req.user.role === 'delivery_man' && req.user.mustChangePassword === true) {
+      return ApiResponse.error(
+        res,
+        'You must change your temporary password before accessing the delivery dashboard.',
+        403,
+        'PASSWORD_CHANGE_REQUIRED'
+      );
+    }
     next();
   };
 };

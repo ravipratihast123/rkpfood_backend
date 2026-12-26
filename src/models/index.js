@@ -42,6 +42,7 @@ const Counter = require('./counter.model');
 const PlatformSettings = require('./platformSettings.model');
 const PriceHistory = require('./priceHistory.model');
 const StockAlert = require('./stockAlert.model');
+const CategoryAttribute = require('./categoryAttribute.model');
 
 module.exports = {
   Wallet: require('./wallet.model'),
@@ -86,6 +87,7 @@ module.exports = {
   PlatformSettings,
   PriceHistory,
   StockAlert,
+  CategoryAttribute,
   DeliveryLocation: require('./deliveryLocation.model'),
   DeliveryMan: require('./deliveryMan.model')
 };

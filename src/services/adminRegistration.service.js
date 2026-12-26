@@ -154,7 +154,14 @@ const completeRegistration = async (email, registrationToken, adminUrl, chosenPa
   }
 
   const url = adminUrl || config.urls.admin || config.urls.client;
-  await emailService.sendAdminCredentialsEmail(normalized, username, password, url);
+  // Send welcome credentials email asynchronously in background so registration response is never blocked by slow SMTP.
+  emailService.sendAdminCredentialsEmail(normalized, username, password, url)
+    .then((res) => {
+      if (res && res.success === false) {
+        logger.warn(`Admin credentials email failed for ${normalized}: ${res.error}`);
+      }
+    })
+    .catch((err) => logger.warn(`Admin credentials email error for ${normalized}: ${err.message}`));
 
   // Issue a fresh session so the client can log in without stale-token issues.
   let session = null;

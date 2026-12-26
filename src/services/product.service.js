@@ -9,6 +9,7 @@ const logger = require('../utils/logger');
 const { getPagination } = require('../utils/pagination');
 const { calculatePagination } = require('../utils/helpers');
 const uploadService = require('./upload.service');
+const categoryAttributeService = require('./categoryAttribute.service');
 const stockAlertService = require('./stockAlert.service');
 const { cacheDel } = require('../config/redis');
 const {
@@ -20,6 +21,21 @@ const {
 } = require('../sockets');
 
 const PUBLIC_PRODUCT_STATUSES = ['active', 'out_of_stock'];
+
+const normalizeImages = (images) => {
+  if (!Array.isArray(images)) return images;
+  return images.map((img, idx) => {
+    if (typeof img === 'string') {
+      return { publicId: `img_${Date.now()}_${idx}`, secureUrl: img, isPrimary: idx === 0, sortOrder: idx };
+    }
+    return {
+      publicId: img.publicId || `img_${Date.now()}_${idx}`,
+      secureUrl: img.secureUrl || img.url || '',
+      isPrimary: img.isPrimary !== undefined ? img.isPrimary : (img.isMain !== undefined ? img.isMain : idx === 0),
+      sortOrder: img.sortOrder || idx
+    };
+  });
+};
 
 const isPubliclyVisible = (product) =>
   product.approvalStatus === 'approved' &&
@@ -59,13 +75,18 @@ const createProduct = async (sellerId, productData) => {
     throw ApiError.forbidden('Seller account is rejected, blocked, or inactive');
   }
 
+  let category = null;
   if (productData.category) {
-    const cat = await Category.findById(productData.category);
-    if (!cat) throw ApiError.notFound('Category not found');
+    category = await Category.findById(productData.category);
+    if (!category) throw ApiError.notFound('Category not found');
+    if (category.isActive === false) throw ApiError.badRequest('Selected category is not active');
   }
   if (productData.subcategory) {
     const sub = await Subcategory.findById(productData.subcategory);
     if (!sub) throw ApiError.notFound('Subcategory not found');
+    if (category && String(sub.category) !== String(category._id)) {
+      throw ApiError.badRequest('Subcategory does not belong to the selected category');
+    }
   }
   if (productData.brand) {
     const brand = await Brand.findById(productData.brand);
@@ -80,18 +101,19 @@ const createProduct = async (sellerId, productData) => {
     formattedData.stock = formattedData.stockQuantity;
   }
   if (Array.isArray(formattedData.images)) {
-    formattedData.images = formattedData.images.map((img, idx) => {
-      if (typeof img === 'string') {
-        return { publicId: `img_${Date.now()}_${idx}`, secureUrl: img, isPrimary: idx === 0 };
-      }
-      return {
-        publicId: img.publicId || `img_${Date.now()}_${idx}`,
-        secureUrl: img.secureUrl || img.url || '',
-        isPrimary: img.isPrimary !== undefined ? img.isPrimary : (img.isMain !== undefined ? img.isMain : idx === 0),
-        sortOrder: img.sortOrder || idx
-      };
-    });
+    formattedData.images = normalizeImages(formattedData.images);
   }
+
+  // Seller input can never write snapshots directly; they are built on the server.
+  delete formattedData.specifications;
+  const inputAttributes = Array.isArray(productData.attributes) ? productData.attributes : [];
+  const { snapshots, legacyAttributes } = await categoryAttributeService.validateAndBuildAttributeValues(
+    productData.category,
+    productData.subcategory || null,
+    inputAttributes
+  );
+  formattedData.attributeValues = snapshots;
+  formattedData.attributes = legacyAttributes;
 
   const product = await Product.create({
     ...formattedData,
@@ -119,8 +141,44 @@ const updateProduct = async (productId, sellerId, updateData) => {
   const product = await Product.findOne({ _id: productId, seller: sellerId });
   if (!product) throw ApiError.notFound('Product not found or access denied');
 
-  const disallowed = ['seller', 'approvalStatus', 'approvalNote', 'rating', 'reviewCount', 'totalSold', 'views'];
+  const disallowed = ['seller', 'approvalStatus', 'approvalNote', 'rating', 'reviewCount', 'totalSold', 'views', 'attributeValues', 'specifications'];
   disallowed.forEach((field) => delete updateData[field]);
+
+  const nextCategoryId = updateData.category || product.category;
+  const nextSubcategoryId = updateData.subcategory !== undefined ? updateData.subcategory : product.subcategory;
+
+  if (updateData.category) {
+    const cat = await Category.findById(updateData.category).select('_id isActive').lean();
+    if (!cat) throw ApiError.notFound('Category not found');
+    if (cat.isActive === false) throw ApiError.badRequest('Selected category is not active');
+  }
+  if (updateData.subcategory) {
+    const sub = await Subcategory.findById(updateData.subcategory).select('_id category').lean();
+    if (!sub) throw ApiError.notFound('Subcategory not found');
+    if (String(sub.category) !== String(nextCategoryId)) {
+      throw ApiError.badRequest('Subcategory does not belong to the selected category');
+    }
+  }
+
+  if (Array.isArray(updateData.images)) {
+    updateData.images = normalizeImages(updateData.images);
+  }
+
+  const categoryChanged = updateData.category !== undefined && String(updateData.category) !== String(product.category);
+  const subcategoryChanged = updateData.subcategory !== undefined && String(updateData.subcategory || '') !== String(product.subcategory || '');
+  const attributesProvided = updateData.attributes !== undefined;
+  if (attributesProvided || categoryChanged || subcategoryChanged) {
+    const inputAttributes = attributesProvided
+      ? (Array.isArray(updateData.attributes) ? updateData.attributes : [])
+      : (product.attributeValues || []).map((snap) => ({ key: snap.key, value: snap.value }));
+    const { snapshots, legacyAttributes } = await categoryAttributeService.validateAndBuildAttributeValues(
+      nextCategoryId,
+      nextSubcategoryId || null,
+      inputAttributes
+    );
+    updateData.attributeValues = snapshots;
+    updateData.attributes = legacyAttributes;
+  }
 
   const previousStock = product.stock;
   const previousPrice = product.price;
@@ -201,7 +259,7 @@ const getProductById = async (id, viewer = {}) => {
   if (!product || !canViewUnpublishedProduct(product, viewer)) {
     throw ApiError.notFound('Product not found');
   }
-  return product;
+  return attachSpecifications(product, viewer);
 };
 
 const getProductBySlug = async (slug, viewer = {}) => {
@@ -217,7 +275,7 @@ const getProductBySlug = async (slug, viewer = {}) => {
   if (!product || !canViewUnpublishedProduct(product, viewer)) {
     throw ApiError.notFound('Product not found');
   }
-  return product;
+  return attachSpecifications(product, viewer);
 };
 
 const getProducts = async (filters = {}, query = {}) => {
@@ -255,6 +313,11 @@ const getProducts = async (filters = {}, query = {}) => {
       { description: searchRegex },
       { tags: searchRegex }
     ];
+  }
+
+  const attributeConditions = await categoryAttributeService.parseAttributeFilters(query, filters.category || null);
+  if (attributeConditions.length > 0) {
+    filter.$and = [...(Array.isArray(filter.$and) ? filter.$and : []), ...attributeConditions];
   }
 
   let sortOption = { createdAt: -1 };
@@ -459,6 +522,12 @@ const getProductsForCompare = async (ids = []) => {
 
   const byId = new Map(products.map((p) => [String(p._id), p]));
   return clean.map((id) => byId.get(id)).filter(Boolean);
+};
+
+const attachSpecifications = async (product, viewer = {}) => {
+  const obj = typeof product.toObject === 'function' ? product.toObject({ virtuals: true }) : product;
+  obj.specifications = await categoryAttributeService.buildSpecifications(obj, viewer);
+  return obj;
 };
 
 async function recordPriceSnapshot(product) {

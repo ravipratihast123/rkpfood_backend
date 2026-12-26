@@ -183,6 +183,22 @@ const productSchema = new Schema(
         value: { type: String, required: true, trim: true }
       }
     ],
+    // Snapshot of admin-configured category attribute values. The snapshot keeps
+    // old product data intact even if the admin later edits or removes a definition.
+    attributeValues: [
+      {
+        attributeId: { type: Schema.Types.ObjectId, ref: 'CategoryAttribute' },
+        key: { type: String, required: true, trim: true, lowercase: true },
+        label: { type: String, required: true, trim: true },
+        type: { type: String, required: true, trim: true },
+        value: { type: Schema.Types.Mixed },
+        displayValue: { type: String, default: '' },
+        values: { type: [String], default: [] },
+        isFilterable: { type: Boolean, default: false },
+        isSearchable: { type: Boolean, default: false },
+        displayOrder: { type: Number, default: 0 }
+      }
+    ],
     status: {
       type: String,
       enum: {
@@ -275,6 +291,8 @@ productSchema.index({ price: 1 });
 productSchema.index({ rating: -1 });
 productSchema.index({ createdAt: -1 });
 productSchema.index({ isFeatured: 1, status: 1 });
+productSchema.index({ 'attributeValues.key': 1, 'attributeValues.values': 1 });
+productSchema.index({ 'attributeValues.key': 1, 'attributeValues.value': 1 });
 productSchema.index({
   name: 'text',
   description: 'text',

@@ -158,30 +158,74 @@ const updateCompanySettings = catchAsync(async (req, res) => {
 
 const listDeliveryPartners = catchAsync(async (req, res) => {
   const deliveryService = require('../services/delivery.service');
-  const list = await deliveryService.adminListDeliveryMen();
-  ApiResponse.success(res, 'Delivery partners fetched', list);
+  const result = await deliveryService.adminListDeliveryMen(req.query);
+  ApiResponse.success(
+    res,
+    'Delivery partners fetched',
+    result.partners,
+    200,
+    result.pagination
+  );
 });
 
 const createDeliveryPartner = catchAsync(async (req, res) => {
   const deliveryService = require('../services/delivery.service');
   const result = await deliveryService.createDeliveryPartner(req.body, req.user._id);
   await adminService.createAuditLog({
-    actorId: req.user._id, actorRole: req.user.role, action: 'CREATE_DELIVERY_PARTNER',
-    entity: 'DeliveryMan', entityId: result.deliveryMan._id,
-    ip: req.ip, userAgent: req.get('user-agent')
+    actorId: req.user._id,
+    actorRole: req.user.role,
+    action: 'CREATE_DELIVERY_PARTNER',
+    entity: 'DeliveryMan',
+    entityId: result.deliveryMan._id,
+    metadata: {
+      email: result.deliveryMan.email,
+      invitationStatus: result.invitation?.status
+    },
+    ip: req.ip,
+    userAgent: req.get('user-agent')
   });
-  ApiResponse.success(res, 'Delivery partner created', result);
+  const msg = result.invitation?.sent
+    ? 'Delivery partner account created and login credentials sent via email.'
+    : 'Delivery partner account created, but invitation email failed to send. You can resend the invitation.';
+  ApiResponse.success(res, msg, result, 201);
+});
+
+const resendDeliveryPartnerInvitation = catchAsync(async (req, res) => {
+  const deliveryService = require('../services/delivery.service');
+  const result = await deliveryService.resendDeliveryPartnerInvitation(req.params.id);
+  await adminService.createAuditLog({
+    actorId: req.user._id,
+    actorRole: req.user.role,
+    action: 'RESEND_DELIVERY_PARTNER_INVITATION',
+    entity: 'DeliveryMan',
+    entityId: req.params.id,
+    metadata: { invitationStatus: result.invitation?.status },
+    ip: req.ip,
+    userAgent: req.get('user-agent')
+  });
+  const msg = result.invitation?.sent
+    ? 'Fresh temporary credentials sent via email.'
+    : 'Failed to deliver invitation email. Please check SMTP settings and retry.';
+  ApiResponse.success(res, msg, result);
 });
 
 const resetDeliveryPartnerPassword = catchAsync(async (req, res) => {
   const deliveryService = require('../services/delivery.service');
-  const credentials = await deliveryService.resetDeliveryPartnerPassword(req.params.id);
+  const result = await deliveryService.resetDeliveryPartnerPassword(req.params.id);
   await adminService.createAuditLog({
-    actorId: req.user._id, actorRole: req.user.role, action: 'RESET_DELIVERY_PARTNER_PASSWORD',
-    entity: 'DeliveryMan', entityId: req.params.id,
-    ip: req.ip, userAgent: req.get('user-agent')
+    actorId: req.user._id,
+    actorRole: req.user.role,
+    action: 'RESET_DELIVERY_PARTNER_PASSWORD',
+    entity: 'DeliveryMan',
+    entityId: req.params.id,
+    metadata: { invitationStatus: result.invitation?.status },
+    ip: req.ip,
+    userAgent: req.get('user-agent')
   });
-  ApiResponse.success(res, 'Delivery partner password reset', { credentials });
+  const msg = result.invitation?.sent
+    ? 'Temporary password reset and sent via email.'
+    : 'Password reset, but email delivery failed. Please resend the invitation.';
+  ApiResponse.success(res, msg, result);
 });
 
 const setDeliveryPartnerStatus = catchAsync(async (req, res) => {
@@ -240,8 +284,8 @@ module.exports = {
   getRevenueReport, getOrderReport, manageBanners, manageStaff,
   getAuditLogs, getProducts, approveProduct, rejectProduct,
   getInvoices, getCompanySettings, updateCompanySettings,
-  listDeliveryPartners, createDeliveryPartner, resetDeliveryPartnerPassword,
-  setDeliveryPartnerStatus,
+  listDeliveryPartners, createDeliveryPartner, resendDeliveryPartnerInvitation,
+  resetDeliveryPartnerPassword, setDeliveryPartnerStatus,
   getDeliveryOverview, listDeliveryAssignments, getDeliveryPartnerPerformance,
   adminAssignDelivery
 };

@@ -36,7 +36,7 @@ const userSchema = new Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,})+$/, 'Please provide a valid email address']
+      match: [/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/, 'Please provide a valid email address']
     },
     username: {
       type: String,
@@ -45,7 +45,7 @@ const userSchema = new Schema(
       trim: true,
       lowercase: true,
       minlength: [3, 'Username must be at least 3 characters'],
-      maxlength: [40, 'Username cannot exceed 40 characters']
+      maxlength: [254, 'Username cannot exceed 254 characters']
     },
     phone: {
       type: String,

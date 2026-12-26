@@ -47,9 +47,11 @@ const variantSchema = Joi.object({
  * Attribute sub-schema
  */
 const attributeSchema = Joi.object({
-  name: Joi.string().trim().required(),
-  value: Joi.string().trim().required()
-});
+  key: Joi.string().trim(),
+  name: Joi.string().trim(),
+  value: Joi.any(),
+  values: Joi.array().items(Joi.any())
+}).or('key', 'name');
 
 /**
  * Schema for creating a product

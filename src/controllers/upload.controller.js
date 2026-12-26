@@ -42,4 +42,13 @@ const uploadDocument = catchAsync(async (req, res) => {
   ApiResponse.success(res, 'Document uploaded', result, 201);
 });
 
-module.exports = { uploadImage, uploadMultipleImages, deleteImage, deleteMultipleImages, uploadDocument };
+const uploadFile = catchAsync(async (req, res) => {
+  if (!req.file) {
+    return ApiResponse.error(res, 'No file provided', 400, 'NO_FILE');
+  }
+  const folder = req.body.folder || 'product-attributes';
+  const result = await uploadService.uploadFile(req.file, folder);
+  ApiResponse.success(res, 'File uploaded', result, 201);
+});
+
+module.exports = { uploadImage, uploadMultipleImages, deleteImage, deleteMultipleImages, uploadDocument, uploadFile };
