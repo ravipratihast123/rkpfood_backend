@@ -58,7 +58,7 @@ const adjustStock = async (productId, variant, delta) => {
   await product.save();
 };
 
-const calculateOrderTotals = async (items, couponCode = null, userId = null, paymentMethod = null) => {
+const calculateOrderTotals = async (items, couponCode = null, userId = null, paymentMethod = null, reservationId = null) => {
   let subtotal = 0;
   let totalTax = 0;
   let totalDiscount = 0;
@@ -141,7 +141,10 @@ const calculateOrderTotals = async (items, couponCode = null, userId = null, pay
   if (couponCode) {
     const coupon = await couponService.validateCoupon(couponCode, userId, subtotal, null, {
       items: evalItems,
-      paymentMethod
+      paymentMethod,
+      reservationId,
+      // The order consumes the reservation; do not count it as an earlier use.
+      excludeUserReservations: true
     });
     const ev = coupon._lastEvaluation || {
       discount: coupon.calculateDiscount(subtotal),
@@ -231,7 +234,7 @@ const createOrder = async (userId, orderData) => {
   }
 
   const method = paymentMethod || 'cod';
-  const totals = await calculateOrderTotals(orderItems, couponCode, userId, method);
+  const totals = await calculateOrderTotals(orderItems, couponCode, userId, method, reservationId);
   const policySnapshot = await scratchCashbackService.resolveOrderReturnPolicySnapshot(totals.items);
   const settings = await PlatformSettings.findOne({ key: 'company' }).lean();
   const promoMaxSharePercent = settings?.promotionalWalletMaxSharePercent ?? 20;

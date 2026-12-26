@@ -262,7 +262,9 @@ const evaluateEligibility = async ({
   cartTotal,
   items = null,
   paymentMethod = null,
-  sellerId = null
+  sellerId = null,
+  reservationId = null,
+  excludeUserReservations = false
 }) => {
   const cond = coupon.conditions || {};
   const app = coupon.applicability || {};
@@ -297,12 +299,18 @@ const evaluateEligibility = async ({
 
     const perUserLimit = cond.perUserLimit || 1;
     const usage = (coupon.usedBy || []).find((entry) => entry.user && String(entry.user) === String(userId));
-    const userReserved = await CouponRedemption.countDocuments({
-      coupon: coupon._id,
-      user: userId,
-      status: 'reserved',
-      expiresAt: { $gt: now }
-    });
+    let userReserved = 0;
+    if (!excludeUserReservations) {
+      const userReservedFilter = {
+        coupon: coupon._id,
+        user: userId,
+        status: 'reserved',
+        expiresAt: { $gt: now }
+      };
+      // A reservation that this request is about to consume is not an extra use.
+      if (reservationId) userReservedFilter.reservationId = { $ne: reservationId };
+      userReserved = await CouponRedemption.countDocuments(userReservedFilter);
+    }
     const userEffectiveCount = (usage?.count || 0) + userReserved;
     if (userEffectiveCount >= perUserLimit) {
       return {
@@ -479,7 +487,9 @@ const validateCoupon = async (code, userId, cartTotal, sellerId = null, options 
     cartTotal,
     items: options.items || null,
     paymentMethod: options.paymentMethod || null,
-    sellerId
+    sellerId,
+    reservationId: options.reservationId || null,
+    excludeUserReservations: options.excludeUserReservations === true
   });
   if (!evaluation.eligible) {
     throw ApiError.badRequest(evaluation.reason || 'Coupon is not valid');
@@ -489,7 +499,12 @@ const validateCoupon = async (code, userId, cartTotal, sellerId = null, options 
 };
 
 const applyCoupon = async (code, userId, orderTotal, options = {}) => {
-  const coupon = await validateCoupon(code, userId, orderTotal, options.sellerId || null, options);
+  // Re-applying reuses the user's active reservation, so own active reservations
+  // must not count as completed uses here.
+  const coupon = await validateCoupon(code, userId, orderTotal, options.sellerId || null, {
+    ...options,
+    excludeUserReservations: true
+  });
   const evalResult = coupon._lastEvaluation || {
     discount: Math.min(coupon.calculateDiscount(orderTotal), orderTotal),
     eligibleSubtotal: orderTotal
@@ -609,9 +624,12 @@ const consumeCouponForOrder = async ({
     );
   }
 
-  if (reservationId) {
+  {
+    const reservationFilter = reservationId
+      ? { reservationId, user: userId, coupon: updated._id, status: 'reserved' }
+      : { user: userId, coupon: updated._id, status: 'reserved', expiresAt: { $gt: new Date() } };
     const claimed = await CouponRedemption.findOneAndUpdate(
-      { reservationId, user: userId, coupon: updated._id, status: 'reserved' },
+      reservationFilter,
       {
         $set: {
           status: 'redeemed',
