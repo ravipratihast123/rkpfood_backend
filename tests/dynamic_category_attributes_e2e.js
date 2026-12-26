@@ -656,6 +656,68 @@ async function run() {
         orderValues.every((v, i) => v === i),
       `HTTP ${reorderRes.status}, count=${afterReorderIds.length}, order=${orderValues.join(',')}`
     );
+
+    // ------------------------------------------------------------------
+    // DCA-24: Invalid variant price/stock is rejected
+    // ------------------------------------------------------------------
+    const badVariantRes = await request('PUT', `/api/v1/products/${productId}`, {
+      variants: [
+        {
+          name: 'Colour',
+          options: [
+            { name: 'Red', sku: 'DCA-RED', price: -100, stock: 4 }
+          ]
+        }
+      ]
+    }, seller1.token);
+    const docAfterBadVariant = await Product.findById(productId).lean();
+    record(
+      'DCA-24',
+      'Invalid variant price is rejected and DB variants are unchanged',
+      [400, 422].includes(badVariantRes.status) && (docAfterBadVariant?.variants || []).length === 0,
+      `HTTP ${badVariantRes.status}, variants=${(docAfterBadVariant?.variants || []).length}`
+    );
+
+    // ------------------------------------------------------------------
+    // DCA-25: Colour and Size variants persist with own SKU, price, stock, image
+    // ------------------------------------------------------------------
+    const colourImg = 'https://res.cloudinary.com/demo/image/upload/v1/dca_red.jpg';
+    const variantRes = await request('PUT', `/api/v1/products/${productId}`, {
+      variants: [
+        {
+          name: 'Colour',
+          options: [
+            { name: 'Red', sku: 'DCA-RED', price: 199900, stock: 4, images: [{ secureUrl: colourImg }] },
+            { name: 'Blue', sku: 'DCA-BLUE', price: 210000, stock: 6 }
+          ]
+        },
+        {
+          name: 'Size',
+          options: [
+            { name: 'M', sku: 'DCA-M', price: 199900, stock: 5 }
+          ]
+        }
+      ]
+    }, seller1.token);
+    const docAfterVariants = await Product.findById(productId).lean();
+    const colourGroup = (docAfterVariants?.variants || []).find((v) => v.name === 'Colour');
+    const sizeGroup = (docAfterVariants?.variants || []).find((v) => v.name === 'Size');
+    const redOpt = (colourGroup?.options || []).find((o) => o.name === 'Red');
+    const blueOpt = (colourGroup?.options || []).find((o) => o.name === 'Blue');
+    const sizeOpt = (sizeGroup?.options || []).find((o) => o.name === 'M');
+
+    record(
+      'DCA-25',
+      'Colour and Size variants save with separate SKU, price, stock and variant image in MongoDB',
+      variantRes.status === 200 &&
+        Boolean(colourGroup) && (colourGroup.options || []).length === 2 &&
+        redOpt?.sku === 'DCA-RED' && redOpt?.price === 199900 && redOpt?.stock === 4 &&
+        redOpt?.images?.[0]?.secureUrl === colourImg &&
+        blueOpt?.sku === 'DCA-BLUE' && blueOpt?.price === 210000 && blueOpt?.stock === 6 &&
+        Boolean(sizeGroup) && sizeOpt?.sku === 'DCA-M' && sizeOpt?.price === 199900 && sizeOpt?.stock === 5 &&
+        (docAfterVariants?.attributeValues || []).length === 14,
+      `HTTP ${variantRes.status}, groups=${(docAfterVariants?.variants || []).map((v) => `${v.name}:${(v.options || []).length}`).join(',')}, redPrice=${redOpt?.price}`
+    );
   } finally {
     if (createdProductIds.length > 0) {
       await AuditLog.deleteMany({ entityId: { $in: createdProductIds } }).catch(() => {});
