@@ -32,10 +32,22 @@ app.use(helmet({
 }));
 
 // ─── CORS ───────────────────────────────────────────────────
-app.use(cors({
+const stripTrailingSlash = (value) => String(value || '').replace(/\/+$/, '');
+
+const buildCorsOptions = (req) => ({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
     if (config.isDevelopment && /^http:\/\/localhost(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+    // Hosted checkout pages are served by this backend. Their same-origin
+    // POST calls (checkout-verify, checkout-event) send an Origin header.
+    const requestHost = String(req.get('host') || '').toLowerCase();
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch (_) {}
+    if (requestHost && originHost && originHost === requestHost) {
       return callback(null, true);
     }
     const allowed = [
@@ -43,12 +55,15 @@ app.use(cors({
       config.urls.seller,
       config.urls.admin,
       config.urls.website,
+      config.urls.backend,
       'http://localhost:3000',
       'http://localhost:3001',
       'http://localhost:3002',
       'http://localhost:5173'
-    ];
-    if (allowed.includes(origin)) {
+    ]
+      .filter(Boolean)
+      .map(stripTrailingSlash);
+    if (allowed.includes(stripTrailingSlash(origin))) {
       return callback(null, true);
     }
     return callback(new Error('Not allowed by CORS'));
@@ -56,7 +71,9 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With']
-}));
+});
+
+app.use((req, res, next) => cors(buildCorsOptions(req))(req, res, next));
 
 // ─── Body Parsing ───────────────────────────────────────────
 app.use(express.json({
