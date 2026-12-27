@@ -7,11 +7,22 @@ const logger = require('../utils/logger');
 const { formatCurrency } = require('../utils/helpers');
 
 const parseSender = () => {
-  const raw = String(config.email.from || '').trim();
-  const match = raw.match(/^(.*)<([^>]+)>$/);
-  const email = match ? match[2].trim() : (raw.includes('@') && !raw.includes(' ') ? raw : config.email.user);
-  const name = match && match[1].trim() ? match[1].trim().replace(/^"|"$/g, '') : config.platform.name;
-  return { name, email };
+  const formatSender = (rawValue, fallbackName) => {
+    const raw = String(rawValue || '').trim();
+    const match = raw.match(/^(.*)<([^>]+)>$/);
+    const email = match ? match[2].trim() : (raw.includes('@') && !raw.includes(' ') ? raw : '');
+    const name = match && match[1].trim() ? match[1].trim().replace(/^"|"$/g, '') : fallbackName;
+    return { name, email };
+  };
+
+  const fallbackName = config.email.brevoSenderName || config.platform.name;
+  let sender = formatSender(config.email.from, fallbackName);
+  // Never use the placeholder default sender; Brevo rejects unverified senders.
+  const isPlaceholder = !sender.email || sender.email === 'noreply@yourdomain.com';
+  if (isPlaceholder) {
+    sender = formatSender(config.email.brevoSenderEmail || config.email.user, fallbackName);
+  }
+  return sender;
 };
 
 // Sends mail through the Brevo HTTPS API (port 443). Render free web services
@@ -51,7 +62,8 @@ const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
     data = { message: text };
   }
   if (!response.ok) {
-    throw new Error(data.message || `Brevo API error (${response.status})`);
+    const detail = data.message || (data.error ? `${data.error}${data.code ? ` (${data.code})` : ''}` : '');
+    throw new Error(detail || `Brevo API error (${response.status})`);
   }
   return data.messageId ? String(data.messageId) : 'brevo-accepted';
 };

@@ -62,6 +62,13 @@ const startServer = async () => {
     // 2. Initialize Firebase Admin SDK
     initializeFirebase();
 
+    // Show which email transport is active (no secrets are logged)
+    if (config.email.apiKey) {
+      logger.info('[Email] Using Brevo HTTPS API (port 443).');
+    } else {
+      logger.info(`[Email] Using SMTP (${config.email.host}:${config.email.port}). Render blocks SMTP ports; set BREVO_API_KEY there.`);
+    }
+
     // 3. Start cron jobs
     startJobs();
 

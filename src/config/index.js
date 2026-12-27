@@ -70,7 +70,10 @@ const config = {
     from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>',
     // HTTPS API over port 443. Needed on Render free web services, which block SMTP ports.
     apiKey: process.env.BREVO_API_KEY || '',
-    apiUrl: process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email'
+    apiUrl: process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email',
+    // Sender for the Brevo API. Must be a verified sender in Brevo.
+    brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || '',
+    brevoSenderName: process.env.BREVO_SENDER_NAME || ''
   },
 
   // Client and Service URLs
