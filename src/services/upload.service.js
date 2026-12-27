@@ -29,12 +29,9 @@ const uploadImage = async (file, folder = 'general', options = {}) => {
   if (!detected || !allowed.includes(detected)) {
     throw ApiError.badRequest('Unsupported or invalid image format');
   }
-  if (file.mimetype && file.mimetype !== detected) {
-    // allow jpeg/jpg alias
-    if (!(file.mimetype === 'image/jpg' && detected === 'image/jpeg')) {
-      throw ApiError.badRequest('MIME type does not match file content');
-    }
-  }
+  // The browser/device sometimes labels a valid image with the wrong MIME
+  // type (for example PNG bytes sent as image/jpeg). Trust the content
+  // sniffing result above, which already only allows JPEG, PNG and WebP.
 
   const minWidth = options.minWidth || 1;
   const minHeight = options.minHeight || 1;

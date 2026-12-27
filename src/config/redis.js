@@ -13,6 +13,14 @@ let isConnected = false;
 const initRedis = () => {
   if (redisClient) return redisClient;
 
+  // Skip Redis initialization when no remote Redis is configured,
+  // indicating Redis is not used in this environment.
+  const redisHost = String(config.redis.host || '').trim();
+  if (!redisHost || ['localhost', '127.0.0.1', '::1'].includes(redisHost)) {
+    // Redis not configured; caching disabled silently.
+    return null;
+  }
+
   try {
     const redisOptions = {
       host: config.redis.host,
@@ -24,7 +32,6 @@ const initRedis = () => {
       enableOfflineQueue: false,
       retryStrategy: (times) => {
         if (times > 3) {
-          // Stop retrying to avoid spamming logs if Redis is absent
           return null;
         }
         return Math.min(times * 500, 2000);
@@ -44,21 +51,22 @@ const initRedis = () => {
 
     redisClient.on('error', (err) => {
       isConnected = false;
-      logger.warn(`Redis connection error (caching disabled): ${err.message}`);
+      const detail = err?.message || err?.code || err?.errors?.[0]?.message || 'no details';
+      logger.debug(`Redis connection error (caching disabled): ${detail}`);
     });
 
     redisClient.on('close', () => {
       isConnected = false;
     });
 
-    // Try initial connection in background without blocking server startup
     redisClient.connect().catch((err) => {
       isConnected = false;
-      logger.warn(`Redis not available (${err.message}). Application will operate without Redis cache.`);
+      const detail = err?.message || err?.code || err?.errors?.[0]?.message || 'no details';
+      logger.debug(`Redis not available (${detail}). Application will operate without Redis cache.`);
     });
   } catch (err) {
     isConnected = false;
-    logger.warn(`Failed to initialize Redis client: ${err.message}`);
+    logger.debug(`Failed to initialize Redis client: ${err.message}`);
   }
 
   return redisClient;
@@ -104,7 +112,7 @@ const cacheDel = async (key) => {
   }
 };
 
-// Initialize on module load
+// Initialize on module load (silently skips if Redis not available)
 initRedis();
 
 module.exports = {

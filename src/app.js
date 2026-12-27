@@ -149,6 +149,12 @@ app.get('/', (_req, res) => {
   });
 });
 
+// ─── Favicon ────────────────────────────────────────────────
+// Browsers request /favicon.ico automatically. Return 204 instead of 404.
+app.get('/favicon.ico', (_req, res) => {
+  res.status(204).end();
+});
+
 // ─── 404 Handler ────────────────────────────────────────────
 app.use((_req, res) => {
   res.status(404).json({

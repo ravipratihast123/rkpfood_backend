@@ -870,7 +870,8 @@ const settleEligibleCashback = async (settledBy = null) => {
     if (!order || order.status !== 'delivered') {
       const reason = !order ? 'Order not found' : `Order status is ${order.status}, not delivered`;
       skipped.push({ cashbackId: String(candidate._id), orderId: order?.orderId || null, reason });
-      logger.warn(`[CashbackSettlement] Skipped ${candidate._id}: ${reason}`);
+      // Expected for orders that are still in progress. Log at debug to avoid noise.
+      logger.debug(`[CashbackSettlement] Skipped ${candidate._id}: ${reason}`);
       if (order && ['cancelled', 'returned', 'refunded'].includes(order.status)) {
         // eslint-disable-next-line no-await-in-loop
         await CashbackLedger.updateOne(
