@@ -145,24 +145,70 @@ const dispatchDeliveryEvent = async (sub, event, {
   }
 
   if (!notify) return;
-  const targets = [];
-  if (customer && customerId) targets.push(customerId);
-  if (partner && partnerId) targets.push(partnerId);
-  if (seller && sellerId) targets.push(sellerId);
   const notificationTitle = title || `Delivery update: ${event.replace(/_/g, ' ')}`;
   const notificationBody = body || `Order ${orderLabel} is now ${event.replace(/_/g, ' ')}.`;
+  const parentRef = sub.parentOrder && sub.parentOrder._id ? sub.parentOrder._id : sub.parentOrder;
+  const orderRef = String(parentRef || sub._id);
+  const isPaymentEvent = ['cod_qr_created', 'cod_payment_success', 'cod_qr_expired'].includes(event);
 
-  for (const uid of [...new Set(targets)]) {
-    try {
-      await notificationService.sendPushNotification(uid, notificationTitle, notificationBody, {
-        type,
-        entity: 'SubOrder',
-        entityId: String(sub._id),
-        action: event
-      });
-    } catch (err) {
-      logger.warn(`Notification failed for ${event}: ${err.message}`);
+  try {
+    if (customer && customerId) {
+      if (isPaymentEvent) {
+        await notificationService.sendToUser(customerId, {
+          title: notificationTitle,
+          body: notificationBody,
+          type: 'payment_update',
+          clickAction: 'order_detail',
+          data: { orderId: orderRef, subOrderId: String(sub._id), event, entity: 'SubOrder', entityId: sub._id, action: event, extra },
+          dedupeKey: `delivery:${event}:${sub._id}:customer`
+        });
+      } else {
+        await notificationService.sendDeliveryNotification(customerId, event, {
+          orderId: orderRef,
+          subOrderId: String(sub._id),
+          displayOrderId: orderLabel,
+          title: notificationTitle,
+          body: notificationBody,
+          type: event === 'delivery_completed' ? 'order_update' : 'delivery_update',
+          extra,
+          dedupeKey: `delivery:${event}:${sub._id}:customer`
+        });
+      }
     }
+    if (partner && partnerId) {
+      await notificationService.sendDeliveryNotification(partnerId, event === 'delivery_assigned' ? 'delivery_assigned' : 'delivery_update', {
+        orderId: orderRef,
+        subOrderId: String(sub._id),
+        displayOrderId: orderLabel,
+        title: notificationTitle,
+        body: notificationBody,
+        extra,
+        type: event === 'delivery_assigned' ? 'delivery_assigned' : 'delivery_update',
+        dedupeKey: `delivery:${event}:${sub._id}:partner`
+      });
+    }
+    if (seller && sellerId) {
+      await notificationService.sendToUser(sellerId, {
+        title: notificationTitle,
+        body: notificationBody,
+        type: 'order_update',
+        clickAction: 'order_detail',
+        data: { orderId: orderRef, subOrderId: String(sub._id), event, entity: 'SubOrder', entityId: sub._id, action: event, extra },
+        dedupeKey: `delivery:${event}:${sub._id}:seller`
+      });
+    }
+    if (admin && ['delivery_failed', 'delivery_assigned'].includes(event)) {
+      await notificationService.sendToRole(notificationService.ADMIN_ALERT_ROLES, {
+        title: event === 'delivery_failed' ? 'Delivery issue' : 'Delivery assigned',
+        body: notificationBody,
+        type: event === 'delivery_failed' ? 'delivery_update' : 'order_update',
+        clickAction: 'order_detail',
+        data: { orderId: orderRef, subOrderId: String(sub._id), event, entity: 'SubOrder', entityId: sub._id, action: event, extra },
+        dedupeKey: `delivery:${event}:${sub._id}:admin`
+      });
+    }
+  } catch (err) {
+    logger.warn(`Notification failed for ${event}: ${err.message}`);
   }
 };
 
@@ -427,6 +473,7 @@ const assignDelivery = async (subOrderId, deliveryManId, requester) => {
   }
 
   const isReassign = Boolean(sub.deliveryMan);
+  const previousPartnerUserId = isReassign ? await getPartnerUserId({ deliveryMan: sub.deliveryMan }) : null;
   sub.deliveryMan = dm._id;
   sub.deliveryStatus = 'assigned';
   sub.deliveryAssignedAt = new Date();
@@ -466,6 +513,22 @@ const assignDelivery = async (subOrderId, deliveryManId, requester) => {
       deliveryManName: dm.name
     }
   });
+
+  if (isReassign && previousPartnerUserId && previousPartnerUserId !== (await getPartnerUserId(sub))) {
+    try {
+      const displayOrderId = (sub.parentOrder && sub.parentOrder.orderId) || sub.subOrderId || '';
+      await notificationService.sendDeliveryNotification(previousPartnerUserId, 'delivery_cancelled', {
+        orderId: String((sub.parentOrder && sub.parentOrder._id) || sub.parentOrder || sub._id),
+        subOrderId: String(sub._id),
+        displayOrderId,
+        title: 'Assignment cancelled',
+        body: `Order ${displayOrderId} was reassigned to another delivery partner.`,
+        dedupeKey: `delivery_reassigned:${sub._id}:${previousPartnerUserId}`
+      });
+    } catch (err) {
+      logger.warn(`Reassign notification failed: ${err.message}`);
+    }
+  }
 
   return sub;
 };
@@ -1306,7 +1369,16 @@ const createDeliveryPartner = async (data, createdBy = null) => {
 
   const isActive = data.isActive !== false && data.status !== 'inactive';
   const profileImage = normalizeProfileImage(data.profileImage);
-  const temporaryPassword = generateSecureTemporaryPassword(
+
+  // Admin may set the password directly. When blank, keep the existing flow:
+  // generate a random 8-character temporary password and email it.
+  const manualPassword = data.password !== undefined && data.password !== null
+    ? String(data.password).trim()
+    : '';
+  if (manualPassword && (manualPassword.length < 6 || manualPassword.length > 128)) {
+    throw ApiError.badRequest('Password must be between 6 and 128 characters');
+  }
+  const temporaryPassword = manualPassword || generateSecureTemporaryPassword(
     [name, normalizedEmail, phone],
     8
   );
@@ -1326,7 +1398,9 @@ const createDeliveryPartner = async (data, createdBy = null) => {
       isEmailVerified: true,
       isActive,
       isBlocked: false,
-      mustChangePassword: true
+      // A password chosen by the admin is ready to use. Generated passwords
+      // must be changed after the partner signs in.
+      mustChangePassword: !manualPassword
     });
 
     dm = await DeliveryMan.create({
@@ -1352,24 +1426,33 @@ const createDeliveryPartner = async (data, createdBy = null) => {
     throw err;
   }
 
-  // Send real credentials email via existing Nodemailer service (plaintext password never persisted or returned)
-  const companySettings = await getCompanyBrandingSettings();
-  const loginUrl = config.urls.delivery || config.urls.client;
-  const emailResult = await emailService.sendDeliveryManCredentialsEmail({
-    name,
-    email: normalizedEmail,
-    password: temporaryPassword,
-    loginUrl,
-    companySettings,
-    isResend: false,
-    isReset: false
-  });
+  // Send credentials email only for generated passwords. When the admin sets
+  // the password, the partner gets it from the admin and no email is needed.
+  let emailResult = { success: false, skipped: true, error: null };
+  if (!manualPassword) {
+    const companySettings = await getCompanyBrandingSettings();
+    const loginUrl = config.urls.delivery || config.urls.client;
+    emailResult = await emailService.sendDeliveryManCredentialsEmail({
+      name,
+      email: normalizedEmail,
+      password: temporaryPassword,
+      loginUrl,
+      companySettings,
+      isResend: false,
+      isReset: false
+    });
+  }
 
   const attemptTime = new Date();
-  dm.invitationStatus = emailResult.success ? 'sent' : 'failed';
+  dm.invitationStatus = manualPassword
+    ? 'manual'
+    : (emailResult.success ? 'sent' : 'failed');
   dm.invitationLastAttemptAt = attemptTime;
-  dm.invitationAttempts = 1;
-  if (emailResult.success) {
+  dm.invitationAttempts = manualPassword ? 0 : 1;
+  if (manualPassword) {
+    dm.invitationSentAt = null;
+    dm.invitationError = null;
+  } else if (emailResult.success) {
     dm.invitationSentAt = attemptTime;
     dm.invitationError = null;
   } else {
@@ -1392,9 +1475,10 @@ const createDeliveryPartner = async (data, createdBy = null) => {
     },
     invitation: {
       sent: emailResult.success,
+      manual: Boolean(manualPassword),
       status: dm.invitationStatus,
       sentAt: dm.invitationSentAt,
-      error: emailResult.success ? null : dm.invitationError
+      error: emailResult.success || manualPassword ? null : dm.invitationError
     }
   };
 };

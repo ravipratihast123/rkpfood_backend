@@ -16,7 +16,7 @@ const deliveryManSchema = new mongoose.Schema(
     isActive: { type: Boolean, default: true },
     invitationStatus: {
       type: String,
-      enum: ['pending', 'sent', 'failed'],
+      enum: ['pending', 'sent', 'failed', 'manual'],
       default: 'pending',
       index: true
     },
