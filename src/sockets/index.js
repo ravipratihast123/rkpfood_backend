@@ -10,6 +10,45 @@ const logger = require('../utils/logger');
 
 let io;
 
+// Tracks how many live sockets each authenticated user has, plus their role.
+// Used to skip FCM pushes when the recipient already gets the event on Socket.IO.
+const onlineUsers = new Map(); // userId -> { role, count }
+
+const trackSocketOnline = (userId, role) => {
+  if (!userId) return;
+  const key = String(userId);
+  const current = onlineUsers.get(key);
+  if (current) {
+    current.count += 1;
+    current.role = role || current.role;
+  } else {
+    onlineUsers.set(key, { role: role || 'customer', count: 1 });
+  }
+};
+
+const trackSocketOffline = (userId) => {
+  if (!userId) return;
+  const key = String(userId);
+  const current = onlineUsers.get(key);
+  if (!current) return;
+  current.count -= 1;
+  if (current.count <= 0) onlineUsers.delete(key);
+};
+
+const isUserOnline = (userId) => {
+  if (!userId) return false;
+  const entry = onlineUsers.get(String(userId));
+  return Boolean(entry && entry.count > 0);
+};
+
+const isAnyRoleOnline = (roles = []) => {
+  const list = (Array.isArray(roles) ? roles : [roles]).map(String);
+  for (const entry of onlineUsers.values()) {
+    if (entry.count > 0 && list.includes(String(entry.role))) return true;
+  }
+  return false;
+};
+
 const initializeSocket = (server) => {
   io = new Server(server, {
     cors: {
@@ -69,6 +108,8 @@ const initializeSocket = (server) => {
       });
       return;
     }
+
+    trackSocketOnline(socket.userId, socket.userRole);
 
     // Join user-specific room
     socket.join(`user:${socket.userId}`);
@@ -226,6 +267,7 @@ const initializeSocket = (server) => {
     });
 
     socket.on('disconnect', (reason) => {
+      trackSocketOffline(socket.userId);
       kycRooms.forEach((sessionId) => {
         socket.to(`kyc:${sessionId}`).emit('video_kyc:peer_left', {
           sessionId,
@@ -285,6 +327,8 @@ const emitToTracking = (orderId, event, data) => {
 module.exports = {
   initializeSocket,
   getIO,
+  isUserOnline,
+  isAnyRoleOnline,
   emitToUser,
   emitToAdmins,
   emitToSellers,

@@ -43,6 +43,9 @@ const PlatformSettings = require('./platformSettings.model');
 const PriceHistory = require('./priceHistory.model');
 const StockAlert = require('./stockAlert.model');
 const CategoryAttribute = require('./categoryAttribute.model');
+const DeviceToken = require('./deviceToken.model');
+const ChatThread = require('./chatThread.model');
+const ChatMessage = require('./chatMessage.model');
 
 module.exports = {
   Wallet: require('./wallet.model'),
@@ -88,6 +91,9 @@ module.exports = {
   PriceHistory,
   StockAlert,
   CategoryAttribute,
+  DeviceToken,
+  ChatThread,
+  ChatMessage,
   DeliveryLocation: require('./deliveryLocation.model'),
   DeliveryMan: require('./deliveryMan.model')
 };

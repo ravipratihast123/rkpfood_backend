@@ -31,6 +31,7 @@ const bannerRoutes = require('./banner.routes');
 const scratchRoutes = require('./scratch.routes');
 const chatbotRoutes = require('./chatbot.routes');
 const languageRoutes = require('./language.routes');
+const chatRoutes = require('./chat.routes');
 
 // Mount routes
 router.use('/auth', authRoutes);
@@ -59,5 +60,6 @@ router.use('/banners', bannerRoutes);
 router.use('/scratch', scratchRoutes);
 router.use('/chatbot', chatbotRoutes);
 router.use('/languages', languageRoutes);
+router.use('/chat', chatRoutes);
 
 module.exports = router;

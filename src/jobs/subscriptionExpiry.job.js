@@ -30,18 +30,22 @@ const checkSubscriptionExpiry = async () => {
         subscriptionStatus: 'expired'
       });
 
-      // Create notification
+      // In-app history + FCM push
       const seller = await Seller.findById(subscription.sellerId);
       if (seller) {
-        await Notification.create({
-          user: seller.userId,
+        const notificationService = require('../services/notification.service');
+        await notificationService.sendToUser(String(seller.userId), {
           title: 'Subscription Expired',
           body: `Your ${subscription.planName} subscription has expired. Please renew to continue using all features.`,
-          type: 'subscription',
+          type: 'subscription_update',
+          clickAction: 'subscription',
           data: {
             subscriptionId: subscription._id.toString(),
-            action: 'subscription_expired'
-          }
+            event: 'subscription_expired',
+            action: 'subscription_expired',
+            extra: { subscriptionId: subscription._id.toString() }
+          },
+          dedupeKey: `subscription_expired:${subscription._id}`
         });
       }
 

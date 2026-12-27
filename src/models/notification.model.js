@@ -4,14 +4,26 @@ const { Schema } = mongoose;
 
 /**
  * Notification Schema definition
- * Manages user notifications with multi-channel delivery tracking (FCM, email).
+ * Manages user notification history and multi-channel delivery tracking (FCM, email).
+ * The `user` field is the recipient and is kept for backward compatibility.
  */
 const notificationSchema = new Schema(
   {
+    notificationId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      index: true
+    },
     user: {
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'User reference is required'],
+      index: true
+    },
+    recipientRole: {
+      type: String,
+      default: null,
       index: true
     },
     title: {
@@ -28,26 +40,44 @@ const notificationSchema = new Schema(
     },
     type: {
       type: String,
-      enum: {
-        values: ['order', 'payment', 'subscription', 'promotion', 'system', 'return', 'review', 'support'],
-        message: '{VALUE} is not a valid notification type'
-      },
-      required: [true, 'Notification type is required'],
+      default: 'general',
+      trim: true,
       index: true
     },
     data: {
+      notificationId: { type: String, default: null },
+      type: { type: String, default: null },
+      title: { type: String, default: null },
+      body: { type: String, default: null },
+      conversationId: { type: String, default: null },
+      orderId: { type: String, default: null },
+      senderId: { type: String, default: null },
+      recipientId: { type: String, default: null },
+      clickAction: { type: String, default: null },
+      createdAt: { type: String, default: null },
+      event: { type: String, default: null },
+      subOrderId: { type: String, default: null },
+      productId: { type: String, default: null },
       entity: {
         type: String,
         default: null
       },
       entityId: {
-        type: Schema.Types.ObjectId,
+        type: Schema.Types.Mixed,
         default: null
       },
       action: {
         type: String,
         default: null
+      },
+      extra: {
+        type: Schema.Types.Mixed,
+        default: null
       }
+    },
+    image: {
+      type: String,
+      default: null
     },
     isRead: {
       type: Boolean,

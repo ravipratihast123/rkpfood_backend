@@ -336,6 +336,17 @@ const approveSeller = async (sellerId, adminId, note) => {
     approvalStatus: 'approved', approvedAt: new Date(), approvedBy: adminId, approvalNote: note || 'Approved'
   }, { new: true });
   if (!seller) throw ApiError.notFound('Seller not found');
+  try {
+    if (seller.userId) {
+      require('./notification.service').sendToUser(String(seller.userId), {
+        title: 'Seller account approved',
+        body: 'Your seller account is approved. You can start adding products.',
+        type: 'seller_update',
+        clickAction: 'seller_dashboard',
+        data: { event: 'seller_approved', entity: 'Seller', entityId: seller._id, action: 'seller_approved' }
+      }).catch(() => {});
+    }
+  } catch (_) {}
   return seller;
 };
 
@@ -377,6 +388,17 @@ const rejectSeller = async (sellerId, adminId, note) => {
     approvalStatus: 'rejected', approvedBy: adminId, approvalNote: note || 'Rejected'
   }, { new: true });
   if (!seller) throw ApiError.notFound('Seller not found');
+  try {
+    if (seller.userId) {
+      require('./notification.service').sendToUser(String(seller.userId), {
+        title: 'Seller account rejected',
+        body: `Your seller account was rejected${note ? `: ${note}` : '.'}`,
+        type: 'seller_update',
+        clickAction: 'seller_dashboard',
+        data: { event: 'seller_rejected', entity: 'Seller', entityId: seller._id, action: 'seller_rejected' }
+      }).catch(() => {});
+    }
+  } catch (_) {}
   return seller;
 };
 

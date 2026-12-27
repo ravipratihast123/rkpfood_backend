@@ -42,15 +42,19 @@ const sendExpiryReminders = async () => {
         const seller = await Seller.findById(subscription.sellerId);
         if (!seller) continue;
 
-        await Notification.create({
-          user: seller.userId,
+        const notificationService = require('../services/notification.service');
+        await notificationService.sendToUser(String(seller.userId), {
           title: 'Subscription Expiring Soon',
           body: `Your ${subscription.planName} subscription expires in ${reminder.label}. Renew now to avoid service interruption.`,
-          type: 'subscription',
+          type: 'subscription_update',
+          clickAction: 'subscription',
           data: {
             subscriptionId: subscription._id.toString(),
-            action: `expiry_reminder_${reminder.days}d`
-          }
+            event: `expiry_reminder_${reminder.days}d`,
+            action: `expiry_reminder_${reminder.days}d`,
+            extra: { subscriptionId: subscription._id.toString() }
+          },
+          dedupeKey: `expiry_reminder_${reminder.days}d:${subscription._id}`
         });
 
         logger.info(`[JOB] Sent ${reminder.label} expiry reminder for subscription ${subscription._id}`);

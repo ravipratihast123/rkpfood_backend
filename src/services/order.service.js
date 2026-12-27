@@ -291,6 +291,7 @@ const createOrder = async (userId, orderData) => {
   }
 
   const subOrderIds = [];
+  const sellerNotifyTargets = [];
   for (const [sellerId, sellerItems] of Object.entries(sellerItemsMap)) {
     const sellerSubtotal = sellerItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
     const sellerDiscount = sellerItems.reduce((sum, i) => sum + (i.discount || 0), 0);
@@ -298,6 +299,7 @@ const createOrder = async (userId, orderData) => {
     const sellerTotal = sellerItems.reduce((sum, i) => sum + i.total, 0);
 
     const sellerDoc = await Seller.findById(sellerId).populate('currentPlanId');
+    if (sellerDoc?.userId) sellerNotifyTargets.push({ userId: String(sellerDoc.userId) });
     let commissionRate = 10;
     let commissionType = 'percentage';
     if (sellerDoc && sellerDoc.currentPlanId) {
@@ -345,6 +347,59 @@ const createOrder = async (userId, orderData) => {
     const hasVariant = item.variant && (item.variant.name || item.variant.option);
     await adjustStock(item.product, hasVariant ? item.variant : null, -item.quantity);
     await Product.findByIdAndUpdate(item.product, { $inc: { totalSold: item.quantity } });
+  }
+
+  // Push notifications (non-blocking; failures never block order creation).
+  try {
+    const notificationService = require('./notification.service');
+    const customerPaid = method === 'wallet';
+    notificationService.sendOrderNotification(String(userId), customerPaid ? 'payment_success' : 'placed', {
+      orderId: String(order._id),
+      displayOrderId: order.orderId,
+      body: customerPaid
+        ? `Payment for order ${order.orderId} was successful.`
+        : `Your order ${order.orderId} has been placed successfully.`
+    }).catch(() => {});
+    const amount = (Number(order.total || 0) / 100).toFixed(2);
+    for (const target of sellerNotifyTargets) {
+      notificationService.sendToUser(target.userId, {
+        title: 'New order received',
+        body: `New order ${order.orderId} (₹${amount}) received. Please check your orders.`,
+        type: 'new_order',
+        clickAction: 'seller_orders',
+        data: { orderId: String(order._id), event: 'new_order', entity: 'Order', entityId: order._id, action: 'new_order' },
+        dedupeKey: `seller_new_order:${order._id}:${target.userId}`
+      }).catch(() => {});
+    }
+    notificationService.sendToRole(['admin', 'super_admin', 'support', 'operations'], {
+      title: 'New order alert',
+      body: `New order ${order.orderId} of ₹${amount} was placed.`,
+      type: 'new_order',
+      clickAction: 'order_detail',
+      data: { orderId: String(order._id), event: 'new_order', entity: 'Order', entityId: order._id, action: 'new_order' },
+      dedupeKey: `admin_new_order:${order._id}`
+    }).catch(() => {});
+
+    for (const item of totals.items) {
+      const product = await Product.findById(item.product).select('name stock lowStockThreshold seller').lean();
+      if (!product) continue;
+      const threshold = Number(product.lowStockThreshold ?? 5);
+      if (Number(product.stock || 0) <= threshold) {
+        const seller = await Seller.findById(product.seller).select('userId').lean();
+        if (seller?.userId) {
+          notificationService.sendToUser(String(seller.userId), {
+            title: 'Low stock alert',
+            body: `${product.name} is low on stock (${Number(product.stock || 0)} left).`,
+            type: 'low_stock',
+            clickAction: 'seller_products',
+            data: { productId: String(product._id), event: 'low_stock', entity: 'Product', entityId: product._id, action: 'low_stock' },
+            dedupeKey: `low_stock:${product._id}:${product.stock}`
+          }).catch(() => {});
+        }
+      }
+    }
+  } catch (err) {
+    logger.warn(`Order creation notifications failed: ${err.message}`);
   }
 
   // Atomically consume coupon redemption (prevents concurrent over-redemption)
@@ -676,6 +731,54 @@ const prepareDeliveryOtpForShipped = async (sub, orderLabel) => {
   }
 };
 
+const ORDER_STATUS_NOTIFY = {
+  confirmed: 'confirmed',
+  packed: 'packed',
+  shipped: 'shipped',
+  out_for_delivery: 'out_for_delivery',
+  delivered: 'delivered',
+  cancelled: 'cancelled'
+};
+
+const sendOrderStatusPush = (customerId, parentOrderId, displayOrderId, status) => {
+  const event = ORDER_STATUS_NOTIFY[status];
+  if (!customerId || !event) return;
+  try {
+    const notificationService = require('./notification.service');
+    notificationService.sendOrderNotification(String(customerId), event, {
+      orderId: String(parentOrderId || ''),
+      displayOrderId: String(displayOrderId || ''),
+      dedupeKey: `order_status:${parentOrderId}:${event}`
+    }).catch(() => {});
+  } catch (err) {
+    logger.warn(`Order status push failed: ${err.message}`);
+  }
+};
+
+const notifyDeliveryPartnersOnCancel = async (parentOrderId, displayOrderId) => {
+  if (!parentOrderId) return;
+  try {
+    const notificationService = require('./notification.service');
+    const { DeliveryMan } = require('../models');
+    const subs = await SubOrder.find({ parentOrder: parentOrderId, deliveryMan: { $ne: null } })
+      .select('_id deliveryMan')
+      .lean();
+    for (const s of subs) {
+      const dm = await DeliveryMan.findById(s.deliveryMan).select('user').lean();
+      if (!dm?.user) continue;
+      notificationService.sendDeliveryNotification(String(dm.user), 'delivery_cancelled', {
+        orderId: String(parentOrderId),
+        subOrderId: String(s._id),
+        displayOrderId: String(displayOrderId || ''),
+        body: `Assignment for order ${displayOrderId || s._id} was cancelled.`,
+        dedupeKey: `delivery_cancelled:${s._id}`
+      }).catch(() => {});
+    }
+  } catch (err) {
+    logger.warn(`Cancel partner notification failed: ${err.message}`);
+  }
+};
+
 const updateOrderStatus = async (orderId, status, note = null, updatedBy = null) => {
   if (!mongoose.Types.ObjectId.isValid(orderId)) {
     throw ApiError.notFound('Order not found');
@@ -712,6 +815,31 @@ const updateOrderStatus = async (orderId, status, note = null, updatedBy = null)
       { path: 'parentOrder', select: 'orderId shippingAddress paymentMethod paymentStatus' },
       { path: 'deliveryMan', select: 'name phone vehicleType vehicleNumber isAvailable' }
     ]);
+
+    try {
+      const parentRef = (subOrder.parentOrder && subOrder.parentOrder._id) || subOrder.parentOrder;
+      const displayOrderId = (subOrder.parentOrder && subOrder.parentOrder.orderId) || subOrder.subOrderId || '';
+      const customerId = subOrder.user && (subOrder.user._id || subOrder.user);
+      sendOrderStatusPush(customerId, parentRef, displayOrderId, status);
+      if (status === 'shipped' && subOrder.deliveryMan) {
+        const notificationService = require('./notification.service');
+        const dmId = subOrder.deliveryMan._id || subOrder.deliveryMan;
+        const dm = await require('../models').DeliveryMan.findById(dmId).select('user').lean();
+        if (dm?.user) {
+          notificationService.sendDeliveryNotification(String(dm.user), 'pickup_reminder', {
+            orderId: String(parentRef || subOrder._id),
+            subOrderId: String(subOrder._id),
+            displayOrderId,
+            body: `Order ${displayOrderId} is ready for pickup.`
+          }).catch(() => {});
+        }
+      }
+      if (['cancelled', 'returned', 'refunded'].includes(status)) {
+        await notifyDeliveryPartnersOnCancel(parentRef, displayOrderId);
+      }
+    } catch (err) {
+      logger.warn(`Order status notification failed: ${err.message}`);
+    }
     return subOrder;
   }
 
@@ -741,6 +869,15 @@ const updateOrderStatus = async (orderId, status, note = null, updatedBy = null)
     } catch (err) {
       logger.warn(`Stop tracking failed for order ${order._id}: ${err.message}`);
     }
+  }
+
+  try {
+    sendOrderStatusPush(order.user && (order.user._id || order.user), order._id, order.orderId, status);
+    if (['cancelled', 'returned', 'refunded'].includes(status)) {
+      await notifyDeliveryPartnersOnCancel(order._id, order.orderId);
+    }
+  } catch (err) {
+    logger.warn(`Order status notification failed: ${err.message}`);
   }
 
   await order.populate('user', 'name email phone');
@@ -799,6 +936,21 @@ const cancelOrder = async (orderId, userId, reason) => {
     await tracking.stopTrackingForOrder(order._id, 'order_cancelled');
   } catch (err) {
     logger.warn(`Stop tracking on cancel failed for ${order._id}: ${err.message}`);
+  }
+
+  try {
+    sendOrderStatusPush(String(userId), order._id, order.orderId, 'cancelled');
+    await notifyDeliveryPartnersOnCancel(order._id, order.orderId);
+    require('./notification.service').sendToRole(['admin', 'super_admin', 'support', 'operations'], {
+      title: 'Order cancelled',
+      body: `Order ${order.orderId} was cancelled by the customer.`,
+      type: 'order_update',
+      clickAction: 'order_detail',
+      data: { orderId: String(order._id), event: 'cancelled', entity: 'Order', entityId: order._id, action: 'cancelled' },
+      dedupeKey: `admin_order_cancelled:${order._id}`
+    }).catch(() => {});
+  } catch (err) {
+    logger.warn(`Cancel notifications failed: ${err.message}`);
   }
 
   return order;

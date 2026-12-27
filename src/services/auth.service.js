@@ -631,10 +631,12 @@ const logout = async (userId, options = {}) => {
     ? { fcmToken: options }
     : (options || {});
 
+  const notificationService = require('./notification.service');
   if (normalized.fcmToken) {
-    await User.findByIdAndUpdate(userId, {
-      $pull: { fcmTokens: normalized.fcmToken }
-    });
+    await notificationService.removeDeviceToken({ userId, token: normalized.fcmToken }).catch(() => {});
+  }
+  if (normalized.allDevices) {
+    await notificationService.removeDeviceToken({ userId, allDevices: true }).catch(() => {});
   }
 
   const now = new Date();
@@ -798,6 +800,18 @@ const ensureSellerProfileForUser = async (user, sellerData = {}) => {
     }
   }
 
+  try {
+    const notificationService = require('./notification.service');
+    notificationService.sendToRole(['admin', 'super_admin'], {
+      title: 'New seller registration',
+      body: `${businessName} registered and is waiting for approval.`,
+      type: 'seller_update',
+      clickAction: 'seller_approval',
+      data: { event: 'new_seller_registration', entity: 'Seller', entityId: seller._id, action: 'new_seller_registration' },
+      dedupeKey: `new_seller:${seller._id}`
+    }).catch(() => {});
+  } catch (_) {}
+
   return seller;
 };
 
@@ -819,13 +833,24 @@ const registerSeller = async (userId, sellerData) => {
   return seller;
 };
 
-const updateFcmToken = async (userId, fcmToken, action = 'add') => {
+const updateFcmToken = async (userId, fcmToken, action = 'add', meta = {}) => {
   if (!fcmToken) return;
-  if (action === 'add') {
-    await User.findByIdAndUpdate(userId, { $addToSet: { fcmTokens: fcmToken } });
-  } else {
-    await User.findByIdAndUpdate(userId, { $pull: { fcmTokens: fcmToken } });
+  const notificationService = require('./notification.service');
+  if (action === 'remove') {
+    await notificationService.removeDeviceToken({ userId, token: fcmToken });
+    return;
   }
+  const user = await User.findById(userId).select('_id role isActive isBlocked').lean();
+  if (!user || !user.isActive || user.isBlocked) return;
+  // Role always comes from the authenticated user document, never from the client.
+  await notificationService.registerDeviceToken({
+    userId: user._id,
+    role: user.role,
+    token: fcmToken,
+    appType: meta.appType,
+    deviceId: meta.deviceId,
+    platform: meta.platform
+  });
 };
 
 module.exports = {

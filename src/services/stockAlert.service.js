@@ -103,39 +103,29 @@ const notifyBackInStock = async (productId) => {
       try {
         const user = await User.findById(alert.user).select('name email fcmTokens').lean();
 
-        // 1. FCM push notification
-        if (user && Array.isArray(user.fcmTokens) && user.fcmTokens.length > 0) {
-          try {
-            const res = await admin.messaging().sendEachForMulticast({
-              notification: { title, body },
+        // 1. FCM push notification via shared NotificationService (handles retries + invalid tokens)
+        try {
+          const notificationService = require('./notification.service');
+          const pushResult = await notificationService.sendToMultipleDevices(
+            Array.isArray(user?.fcmTokens) ? user.fcmTokens : [],
+            {
+              title,
+              body,
+              type: 'product_update',
+              notificationId: notification.notificationId,
+              recipientId: String(alert.user),
+              clickAction: 'product_detail',
               data: {
-                type: 'product',
                 productId: String(product._id),
-                title,
-                body
-              },
-              tokens: user.fcmTokens
-            });
-            fcmSent = res.successCount > 0;
-
-            if (res.failureCount > 0) {
-              const invalidTokens = [];
-              res.responses.forEach((r, idx) => {
-                if (
-                  !r.success &&
-                  (r.error?.code === 'messaging/registration-token-not-registered' ||
-                    r.error?.code === 'messaging/invalid-registration-token')
-                ) {
-                  invalidTokens.push(user.fcmTokens[idx]);
-                }
-              });
-              if (invalidTokens.length > 0) {
-                await User.findByIdAndUpdate(alert.user, { $pullAll: { fcmTokens: invalidTokens } });
+                entity: 'Product',
+                entityId: product._id,
+                action: 'back_in_stock'
               }
             }
-          } catch (fcmErr) {
-            logger.warn(`Stock alert FCM failed for ${alert._id}: ${fcmErr.message}`);
-          }
+          );
+          fcmSent = pushResult.successCount > 0;
+        } catch (fcmErr) {
+          logger.warn(`Stock alert FCM failed for ${alert._id}: ${fcmErr.message}`);
         }
 
         // 2. Email notification
@@ -154,7 +144,7 @@ const notifyBackInStock = async (productId) => {
       const sentVia = fcmSent && emailSent ? 'both' : fcmSent ? 'fcm' : emailSent ? 'email' : 'none';
       await Notification.updateOne(
         { _id: notification._id },
-        { $set: { fcmSent, emailSent, sentVia } }
+        { $set: { fcmSent, sentVia } }
       );
 
       emitToUser(String(alert.user), 'stock_alert', {

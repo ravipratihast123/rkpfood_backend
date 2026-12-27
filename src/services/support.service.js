@@ -8,7 +8,7 @@ const { calculatePagination } = require('../utils/helpers');
 
 // ── Support Tickets ──
 const createTicket = async (userId, data) => {
-  return SupportTicket.create({
+  const ticket = await SupportTicket.create({
     user: userId,
     subject: data.subject,
     description: data.description || data.message || data.subject || 'Support request',
@@ -16,6 +16,19 @@ const createTicket = async (userId, data) => {
     priority: data.priority || 'medium',
     relatedOrder: data.orderId || null
   });
+  try {
+    const notificationService = require('./notification.service');
+    const isUrgent = ['high', 'urgent'].includes(ticket.priority);
+    notificationService.sendToRole(['admin', 'super_admin', 'support'], {
+      title: isUrgent ? 'Support escalation' : 'New support request',
+      body: `${ticket.ticketId}: ${ticket.subject}`,
+      type: isUrgent ? 'support_update' : 'support_update',
+      clickAction: 'support',
+      data: { event: 'support_ticket_created', entity: 'SupportTicket', entityId: ticket._id, action: 'support_ticket_created' },
+      dedupeKey: `support_created:${ticket._id}`
+    }).catch(() => {});
+  } catch (_) {}
+  return ticket;
 };
 
 const getTicketById = async (ticketId, userId = null) => {
@@ -57,6 +70,31 @@ const replyToTicket = async (ticketId, userId, message, role = 'customer') => {
   const ticket = await SupportTicket.findById(ticketId);
   if (!ticket) throw ApiError.notFound('Ticket not found');
   await ticket.addMessage(userId, role || 'customer', message);
+  try {
+    const notificationService = require('./notification.service');
+    const adminSide = ['admin', 'super_admin', 'support', 'operations'].includes(role);
+    if (adminSide) {
+      if (ticket.user) {
+        notificationService.sendToUser(String(ticket.user), {
+          title: 'Support replied',
+          body: `New reply on your ticket ${ticket.ticketId}.`,
+          type: 'new_message',
+          clickAction: 'support',
+          data: { event: 'support_reply', entity: 'SupportTicket', entityId: ticket._id, action: 'support_reply', conversationId: String(ticket._id), senderId: String(userId) },
+          dedupeKey: `support_reply:${ticket._id}:${ticket.messages.length}`
+        }).catch(() => {});
+      }
+    } else {
+      notificationService.sendToRole(['admin', 'super_admin', 'support'], {
+        title: 'New customer message',
+        body: `New message on ticket ${ticket.ticketId}: ${String(message || '').slice(0, 120)}`,
+        type: 'new_message',
+        clickAction: 'support',
+        data: { event: 'support_message', entity: 'SupportTicket', entityId: ticket._id, action: 'support_message', senderId: String(userId) },
+        dedupeKey: `support_msg:${ticket._id}:${ticket.messages.length}`
+      }).catch(() => {});
+    }
+  } catch (_) {}
   return ticket;
 };
 
@@ -65,7 +103,7 @@ const createReturn = async (userId, data) => {
   const order = await Order.findOne({ _id: data.orderId, user: userId, status: 'delivered' });
   if (!order) throw ApiError.badRequest('Only delivered orders can be returned');
 
-  return Return.create({
+  const returnRequest = await Return.create({
     order: data.orderId,
     user: userId,
     items: data.items || [],
@@ -74,6 +112,17 @@ const createReturn = async (userId, data) => {
     images: data.images || [],
     status: 'requested'
   });
+  try {
+    require('./notification.service').sendToRole(['admin', 'super_admin', 'operations', 'finance'], {
+      title: 'New return request',
+      body: `Return requested for order ${order.orderId}. Reason: ${String(data.reason || '').slice(0, 100)}`,
+      type: 'return_update',
+      clickAction: 'return_request',
+      data: { orderId: String(order._id), event: 'return_requested', entity: 'Return', entityId: returnRequest._id, action: 'return_requested' },
+      dedupeKey: `return_requested:${returnRequest._id}`
+    }).catch(() => {});
+  } catch (_) {}
+  return returnRequest;
 };
 
 const getUserReturns = async (userId, query = {}) => {
@@ -111,6 +160,35 @@ const updateReturnStatus = async (returnId, status, note) => {
         .catch(() => {});
     }
   }
+  try {
+    const notificationService = require('./notification.service');
+    const orderDoc = await Order.findById(ret.order).select('_id orderId user').lean();
+    if (orderDoc?.user && ['approved', 'refunded'].includes(status)) {
+      notificationService.sendOrderNotification(String(orderDoc.user), status === 'refunded' ? 'refund_processed' : 'return_approved', {
+        orderId: String(orderDoc._id),
+        displayOrderId: orderDoc.orderId,
+        body: status === 'refunded'
+          ? `Refund for order ${orderDoc.orderId} was processed.`
+          : `Your return for order ${orderDoc.orderId} was approved.`
+      }).catch(() => {});
+    }
+    if (orderDoc?._id) {
+      const { SubOrder, Seller } = require('../models');
+      const sellerIds = await SubOrder.distinct('seller', { parentOrder: orderDoc._id });
+      const sellers = await Seller.find({ _id: { $in: sellerIds } }).select('userId').lean();
+      for (const s of sellers) {
+        if (!s.userId) continue;
+        notificationService.sendToUser(String(s.userId), {
+          title: 'Refund update',
+          body: `Return for order ${orderDoc.orderId} is now ${status}.`,
+          type: 'refund_update',
+          clickAction: 'order_detail',
+          data: { orderId: String(orderDoc._id), event: 'return_status', entity: 'Return', entityId: ret._id, action: 'return_status' },
+          dedupeKey: `return_status:${ret._id}:${status}:${s.userId}`
+        }).catch(() => {});
+      }
+    }
+  } catch (_) {}
   return ret;
 };
 

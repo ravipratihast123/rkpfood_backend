@@ -273,6 +273,15 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
   const scratchCashbackService = require('./scratchCashback.service');
   await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
 
+  try {
+    require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
+      orderId: String(order._id),
+      displayOrderId: order.orderId,
+      title: 'Payment successful',
+      body: `Payment for order ${order.orderId} was successful.`
+    }).catch(() => {});
+  } catch (_) {}
+
   return { order, payment };
 };
 
@@ -295,6 +304,14 @@ const processOrderPaymentFromWebhook = async (razorpayOrderId, razorpayPaymentId
         await order.save();
         const scratchCashbackService = require('./scratchCashback.service');
         await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
+        try {
+          require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
+            orderId: String(order._id),
+            displayOrderId: order.orderId,
+            title: 'Payment successful',
+            body: `Payment for order ${order.orderId} was successful.`
+          }).catch(() => {});
+        } catch (_) {}
       }
       return { order, payment };
     }
@@ -377,6 +394,20 @@ const processRefund = async (paymentId, amount, reason) => {
       .onOrderCancelledOrReturned(updatedOrder, reason || 'Order refunded')
       .catch(() => {});
   }
+
+  try {
+    const notificationService = require('./notification.service');
+    const refundOrderId = updatedOrder?._id || payment.order || payment.orderId;
+    const refundUserId = updatedOrder?.user || payment.user;
+    if (refundUserId) {
+      notificationService.sendOrderNotification(String(refundUserId), 'refund_processed', {
+        orderId: String(refundOrderId || ''),
+        displayOrderId: updatedOrder?.orderId || '',
+        title: 'Refund processed',
+        body: `Refund of ₹${(Number(refundAmount || 0) / 100).toFixed(2)} for order ${updatedOrder?.orderId || refundOrderId || ''} was processed.`
+      }).catch(() => {});
+    }
+  } catch (_) {}
 
   return refund;
 };
@@ -684,6 +715,16 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
               failureReason: failed.error_description || 'Payment failed'
             };
             await subPayment.save();
+            try {
+              require('./notification.service').sendToRole(['admin', 'super_admin', 'finance'], {
+                title: 'Payment failure',
+                body: `Subscription payment failed for ${subPayment.planName || 'a seller plan'}.`,
+                type: 'payment_update',
+                clickAction: 'subscriptions',
+                data: { event: 'payment_failed', entity: 'SubscriptionPayment', entityId: subPayment._id, action: 'payment_failed' },
+                dedupeKey: `admin_sub_payment_failed:${razorpayOrderId}`
+              }).catch(() => {});
+            } catch (_) {}
           }
         }
       } catch (err) {
@@ -740,6 +781,26 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
           };
           payment.markModified('metadata');
           await payment.save();
+          try {
+            const notificationService = require('./notification.service');
+            const failedOrderRef = payment.orderId ? String(payment.orderId) : razorpayOrderId;
+            if (payment.user) {
+              notificationService.sendOrderNotification(String(payment.user), 'payment_failed', {
+                orderId: failedOrderRef,
+                title: 'Payment failed',
+                body: 'Your payment failed. Please open the order and try again.',
+                dedupeKey: `payment_failed:${razorpayOrderId}`
+              }).catch(() => {});
+            }
+            notificationService.sendToRole(['admin', 'super_admin', 'finance'], {
+              title: 'Payment failure',
+              body: `Payment failed for order ${failedOrderRef}.`,
+              type: 'payment_update',
+              clickAction: 'order_detail',
+              data: { orderId: failedOrderRef, event: 'payment_failed', entity: 'Payment', entityId: payment._id, action: 'payment_failed' },
+              dedupeKey: `admin_payment_failed:${razorpayOrderId}`
+            }).catch(() => {});
+          } catch (_) {}
         }
       }
     } catch (err) {

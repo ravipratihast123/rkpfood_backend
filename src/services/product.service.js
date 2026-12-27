@@ -134,6 +134,17 @@ const createProduct = async (sellerId, productData) => {
     logger.warn(`Failed to emit product:created for ${product._id}: ${err.message}`);
   }
 
+  try {
+    require('./notification.service').sendToRole(['admin', 'super_admin'], {
+      title: 'New product awaiting approval',
+      body: `${product.name} is waiting for approval.`,
+      type: 'product_pending',
+      clickAction: 'product_approval',
+      data: { productId: String(product._id), event: 'product_pending', entity: 'Product', entityId: product._id, action: 'product_pending' },
+      dedupeKey: `product_pending:${product._id}`
+    }).catch(() => {});
+  } catch (_) {}
+
   return product;
 };
 
@@ -399,19 +410,24 @@ const updateProductStatus = async (productId, approvalStatus, note = null, admin
   try {
     const seller = await Seller.findById(product.seller).lean();
     if (seller?.userId) {
-      await Notification.create({
-        user: seller.userId,
-        title: approvalStatus === 'approved' ? 'Product Approved' : 'Product Rejected',
-        body: approvalStatus === 'approved'
-          ? `Your product "${product.name}" has been approved and is now live.`
-          : `Your product "${product.name}" was rejected${note ? `: ${note}` : '.'}`,
-        type: 'system',
-        data: {
-          entity: 'Product',
-          entityId: product._id,
-          action: approvalStatus === 'approved' ? 'product_approved' : 'product_rejected'
-        }
-      });
+      const isApproved = approvalStatus === 'approved';
+      try {
+        require('./notification.service').sendToUser(String(seller.userId), {
+          title: isApproved ? 'Product Approved' : 'Product Rejected',
+          body: isApproved
+            ? `Your product "${product.name}" has been approved and is now live.`
+            : `Your product "${product.name}" was rejected${note ? `: ${note}` : '.'}`,
+          type: isApproved ? 'product_approved' : 'product_rejected',
+          clickAction: 'seller_products',
+          data: {
+            productId: String(product._id),
+            event: isApproved ? 'product_approved' : 'product_rejected',
+            entity: 'Product',
+            entityId: product._id,
+            action: isApproved ? 'product_approved' : 'product_rejected'
+          }
+        }).catch(() => {});
+      } catch (_) {}
       emitToUser(String(seller.userId), 'product_status_updated', {
         productId: String(product._id),
         approvalStatus: product.approvalStatus,

@@ -107,7 +107,11 @@ const registerSeller = catchAsync(async (req, res) => {
 });
 
 const updateFcmToken = catchAsync(async (req, res) => {
-  await authService.updateFcmToken(req.user._id, req.body.fcmToken, req.body.action || 'add');
+  await authService.updateFcmToken(req.user._id, req.body.fcmToken, req.body.action || 'add', {
+    appType: req.body.appType,
+    deviceId: req.body.deviceId,
+    platform: req.body.platform
+  });
   ApiResponse.success(res, 'FCM token updated');
 });
 
