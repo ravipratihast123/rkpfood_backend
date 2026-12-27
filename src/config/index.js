@@ -95,7 +95,7 @@ const config = {
     admin: process.env.ADMIN_URL || 'http://localhost:3002',
     delivery: process.env.DELIVERY_APP_URL || process.env.DELIVERY_URL || process.env.CLIENT_URL || 'http://localhost:3003',
     website: process.env.WEBSITE_URL || 'http://localhost:5173',
-    backend: process.env.BACKEND_URL || 'http://localhost:5000'
+    backend: process.env.BACKEND_URL || 'https://rkpfood-backend-5.onrender.com'
   },
 
   // Rate limiting configuration

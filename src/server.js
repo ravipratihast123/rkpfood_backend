@@ -79,6 +79,7 @@ const startServer = async () => {
       logger.info(`║  E-Commerce Platform Backend                    ║`);
       logger.info(`║  Environment: ${config.env.padEnd(34)}║`);
       logger.info(`║  Port: ${String(config.port).padEnd(41)}║`);
+      logger.info(`║  Public URL: ${config.urls.backend}`);
       logger.info(`║  API: http://localhost:${config.port}/api/v1${' '.repeat(18)}║`);
       logger.info(`║  Docs: http://localhost:${config.port}/api-docs${' '.repeat(16)}║`);
       logger.info(`║  Health: http://localhost:${config.port}/api/v1/health${' '.repeat(8)}║`);
