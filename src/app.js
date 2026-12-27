@@ -21,6 +21,10 @@ const imageRoutes = require('./routes/image.routes');
 
 const app = express();
 
+// Render (and most hosts) put the real client IP in X-Forwarded-For behind one proxy.
+// Without this, express-rate-limit cannot read the client IP.
+app.set('trust proxy', 1);
+
 // ─── Security Headers ───────────────────────────────────────
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
