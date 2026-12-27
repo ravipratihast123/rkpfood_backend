@@ -68,12 +68,24 @@ const config = {
     user: process.env.SMTP_USER || '',
     password: process.env.SMTP_PASSWORD || '',
     from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>',
-    // HTTPS API over port 443. Needed on Render free web services, which block SMTP ports.
+    // Optional: force one transport: 'resend', 'sendgrid', 'brevo' or 'smtp'.
+    // When empty, the first configured HTTPS API key is used.
+    provider: (process.env.EMAIL_PROVIDER || '').trim().toLowerCase(),
+    // HTTPS APIs over port 443. Needed on Render free web services, which block SMTP ports.
     apiKey: process.env.BREVO_API_KEY || '',
     apiUrl: process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email',
     // Sender for the Brevo API. Must be a verified sender in Brevo.
     brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || '',
-    brevoSenderName: process.env.BREVO_SENDER_NAME || ''
+    brevoSenderName: process.env.BREVO_SENDER_NAME || '',
+    // Resend (https://resend.com). Without a domain, onboarding@resend.dev
+    // can send only to the email address of the Resend account owner.
+    resendApiKey: process.env.RESEND_API_KEY || '',
+    resendFrom: process.env.RESEND_FROM || '',
+    resendApiUrl: process.env.RESEND_API_URL || 'https://api.resend.com/emails',
+    // SendGrid (https://sendgrid.com). Sender must be verified in SendGrid.
+    sendgridApiKey: process.env.SENDGRID_API_KEY || '',
+    sendgridFrom: process.env.SENDGRID_FROM || '',
+    sendgridApiUrl: process.env.SENDGRID_API_URL || 'https://api.sendgrid.com/v3/mail/send'
   },
 
   // Client and Service URLs

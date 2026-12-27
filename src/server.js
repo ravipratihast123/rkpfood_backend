@@ -63,10 +63,11 @@ const startServer = async () => {
     initializeFirebase();
 
     // Show which email transport is active (no secrets are logged)
-    if (config.email.apiKey) {
-      logger.info('[Email] Using Brevo HTTPS API (port 443).');
+    const emailTransport = require('./services/email.service').getEmailTransport();
+    if (emailTransport === 'smtp') {
+      logger.info(`[Email] Using SMTP (${config.email.host}:${config.email.port}). Render blocks SMTP ports; set RESEND_API_KEY, SENDGRID_API_KEY or BREVO_API_KEY there.`);
     } else {
-      logger.info(`[Email] Using SMTP (${config.email.host}:${config.email.port}). Render blocks SMTP ports; set BREVO_API_KEY there.`);
+      logger.info(`[Email] Using ${emailTransport} HTTPS API (port 443). Sender: ${require('./services/email.service').parseSender().email || 'not set'}`);
     }
 
     // 3. Start cron jobs

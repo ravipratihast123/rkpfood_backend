@@ -6,7 +6,24 @@ const config = require('../config');
 const logger = require('../utils/logger');
 const { formatCurrency } = require('../utils/helpers');
 
-const parseSender = () => {
+const toBase64 = (content) =>
+  Buffer.isBuffer(content) ? content.toString('base64') : Buffer.from(content || '').toString('base64');
+
+// Picks the transport. HTTPS API keys win over SMTP because Render free web
+// services block outbound SMTP ports 25, 465 and 587.
+const getEmailTransport = () => {
+  const forced = config.email.provider;
+  if (forced === 'resend' && config.email.resendApiKey) return 'resend';
+  if (forced === 'sendgrid' && config.email.sendgridApiKey) return 'sendgrid';
+  if (forced === 'brevo' && config.email.apiKey) return 'brevo';
+  if (forced === 'smtp') return 'smtp';
+  if (config.email.resendApiKey) return 'resend';
+  if (config.email.sendgridApiKey) return 'sendgrid';
+  if (config.email.apiKey) return 'brevo';
+  return 'smtp';
+};
+
+const parseSender = (transport = getEmailTransport()) => {
   const formatSender = (rawValue, fallbackName) => {
     const raw = String(rawValue || '').trim();
     const match = raw.match(/^(.*)<([^>]+)>$/);
@@ -16,20 +33,47 @@ const parseSender = () => {
   };
 
   const fallbackName = config.email.brevoSenderName || config.platform.name;
-  let sender = formatSender(config.email.from, fallbackName);
-  // Never use the placeholder default sender; Brevo rejects unverified senders.
-  const isPlaceholder = !sender.email || sender.email === 'noreply@yourdomain.com';
-  if (isPlaceholder) {
-    sender = formatSender(config.email.brevoSenderEmail || config.email.user, fallbackName);
+  const candidates = [];
+  if (transport === 'resend') candidates.push(config.email.resendFrom);
+  if (transport === 'sendgrid') candidates.push(config.email.sendgridFrom);
+  if (transport === 'brevo') candidates.push(config.email.brevoSenderEmail, config.email.from);
+  candidates.push(
+    config.email.from,
+    config.email.brevoSenderEmail,
+    config.email.resendFrom,
+    config.email.sendgridFrom,
+    config.email.user
+  );
+
+  for (const candidate of candidates) {
+    const sender = formatSender(candidate, fallbackName);
+    // Never use the placeholder default sender; email providers reject unverified senders.
+    if (sender.email && sender.email !== 'noreply@yourdomain.com') return sender;
   }
-  return sender;
+  // Resend lets you send from this address to your own account email without a domain.
+  if (transport === 'resend') return { name: fallbackName, email: 'onboarding@resend.dev' };
+  return { name: fallbackName, email: '' };
 };
 
-// Sends mail through the Brevo HTTPS API (port 443). Render free web services
-// block outbound SMTP ports 25, 465 and 587, so SMTP cannot connect there.
+const readErrorBody = async (response) => {
+  const text = await response.text();
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch (_) {
+    return { message: text };
+  }
+};
+
+const describeHttpError = (data, fallback) => {
+  const message = data?.message || data?.error_description || '';
+  const errText = Array.isArray(data?.errors) ? data.errors.map((e) => e.message || e).join('; ') : '';
+  return message || errText || data?.error || data?.name || fallback;
+};
+
+// Sends mail through the Brevo HTTPS API (port 443).
 const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
   const payload = {
-    sender: parseSender(),
+    sender: parseSender('brevo'),
     to: [{ email: to }],
     subject,
     htmlContent: html,
@@ -37,9 +81,7 @@ const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
       ? {
           attachment: attachments.map((a) => ({
             name: a.filename,
-            content: Buffer.isBuffer(a.content)
-              ? a.content.toString('base64')
-              : Buffer.from(a.content).toString('base64')
+            content: toBase64(a.content)
           }))
         }
       : {})
@@ -54,35 +96,104 @@ const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15000)
   });
-  const text = await response.text();
-  let data = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch (_) {
-    data = { message: text };
-  }
+  const data = await readErrorBody(response);
   if (!response.ok) {
-    const detail = data.message || (data.error ? `${data.error}${data.code ? ` (${data.code})` : ''}` : '');
-    throw new Error(detail || `Brevo API error (${response.status})`);
+    throw new Error(describeHttpError(data, `Brevo API error (${response.status})`));
   }
   return data.messageId ? String(data.messageId) : 'brevo-accepted';
 };
 
+// Sends mail through the Resend HTTPS API (port 443).
+const sendViaResendApi = async (to, subject, html, attachments = []) => {
+  const sender = parseSender('resend');
+  if (!sender.email) throw new Error('RESEND_FROM is not set and no sender email is configured.');
+  const payload = {
+    from: sender.name ? `${sender.name} <${sender.email}>` : sender.email,
+    to: [to],
+    subject,
+    html,
+    ...(attachments && attachments.length
+      ? {
+          attachments: attachments.map((a) => ({
+            filename: a.filename,
+            content: toBase64(a.content)
+          }))
+        }
+      : {})
+  };
+  const response = await fetch(config.email.resendApiUrl, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      authorization: `Bearer ${config.email.resendApiKey}`
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000)
+  });
+  const data = await readErrorBody(response);
+  if (!response.ok) {
+    throw new Error(describeHttpError(data, `Resend API error (${response.status})`));
+  }
+  return data.id ? String(data.id) : 'resend-accepted';
+};
+
+// Sends mail through the SendGrid HTTPS API (port 443).
+const sendViaSendGridApi = async (to, subject, html, attachments = []) => {
+  const sender = parseSender('sendgrid');
+  if (!sender.email) throw new Error('SENDGRID_FROM is not set and no sender email is configured.');
+  const payload = {
+    personalizations: [{ to: [{ email: to }] }],
+    from: { email: sender.email, ...(sender.name ? { name: sender.name } : {}) },
+    subject,
+    content: [{ type: 'text/html', value: html }],
+    ...(attachments && attachments.length
+      ? {
+          attachments: attachments.map((a) => ({
+            filename: a.filename,
+            content: toBase64(a.content),
+            type: a.contentType || 'application/octet-stream'
+          }))
+        }
+      : {})
+  };
+  const response = await fetch(config.email.sendgridApiUrl, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      authorization: `Bearer ${config.email.sendgridApiKey}`
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) {
+    const data = await readErrorBody(response);
+    throw new Error(describeHttpError(data, `SendGrid API error (${response.status})`));
+  }
+  return response.headers.get('x-message-id') || 'sendgrid-accepted';
+};
+
+// Low-level send with attachments. Uses the active transport.
+const sendMail = async ({ to, subject, html, text, attachments = [] }) => {
+  const transport = getEmailTransport();
+  if (transport === 'resend') return sendViaResendApi(to, subject, html, attachments);
+  if (transport === 'sendgrid') return sendViaSendGridApi(to, subject, html, attachments);
+  if (transport === 'brevo') return sendViaBrevoApi(to, subject, html, attachments);
+  const info = await transporter.sendMail({
+    from: config.email.from,
+    to,
+    subject,
+    ...(text ? { text } : {}),
+    html,
+    ...(attachments && attachments.length ? { attachments } : {})
+  });
+  return info.messageId;
+};
+
 const sendEmail = async (to, subject, html, attachments = []) => {
   try {
-    let messageId;
-    if (config.email.apiKey) {
-      messageId = await sendViaBrevoApi(to, subject, html, attachments);
-    } else {
-      const info = await transporter.sendMail({
-        from: config.email.from,
-        to,
-        subject,
-        html,
-        ...(attachments && attachments.length ? { attachments } : {})
-      });
-      messageId = info.messageId;
-    }
+    const messageId = await sendMail({ to, subject, html, attachments });
     logger.info(`Email sent to ${to}: ${messageId}`);
     return { success: true, messageId };
   } catch (error) {
@@ -304,8 +415,7 @@ const sendOrderInvoiceEmail = async ({
   `);
 
   try {
-    const info = await transporter.sendMail({
-      from: config.email.from,
+    const messageId = await sendMail({
       to,
       subject,
       text,
@@ -318,8 +428,8 @@ const sendOrderInvoiceEmail = async ({
         }
       ]
     });
-    logger.info(`Order invoice email sent to ${to}: ${info.messageId}`);
-    return { success: true, messageId: info.messageId };
+    logger.info(`Order invoice email sent to ${to}: ${messageId}`);
+    return { success: true, messageId };
   } catch (error) {
     logger.error(`Order invoice email failed to ${to}:`, error);
     return { success: false, error: error.message };
@@ -541,19 +651,7 @@ const sendDeliveryManCredentialsEmail = async ({
   ].join('\n');
 
   try {
-    let messageId;
-    if (config.email.apiKey) {
-      messageId = await sendViaBrevoApi(email, subject, html);
-    } else {
-      const info = await transporter.sendMail({
-        from: config.email.from,
-        to: email,
-        subject,
-        text,
-        html
-      });
-      messageId = info.messageId;
-    }
+    const messageId = await sendMail({ to: email, subject, html, text });
     // Security: never log plaintext password or credentials
     logger.info(`Delivery man credentials email sent to ${email}: ${messageId}`);
     return { success: true, messageId };
@@ -578,7 +676,12 @@ const sendDeliveryOtpEmail = async (user, otp, orderLabel) => {
 
 module.exports = {
   sendEmail,
-  sendViaBrevoApi, sendWelcomeEmail, sendOrderConfirmationEmail,
+  getEmailTransport,
+  parseSender,
+  sendViaBrevoApi,
+  sendViaResendApi,
+  sendViaSendGridApi,
+  sendWelcomeEmail, sendOrderConfirmationEmail,
   sendVideoKycOutcomeEmail,
   sendSellerApprovalEmail, sendSubscriptionPurchaseEmail,
   sendSubscriptionExpiryEmail, sendRefundEmail, sendPasswordResetEmail,
