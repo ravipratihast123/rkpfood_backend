@@ -118,6 +118,7 @@ const checkHealth = (_req, res) => {
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       environment: config.env,
+      emailTransport: require('./services/email.service').getEmailTransport(),
       version: '1.0.0'
     }
   });

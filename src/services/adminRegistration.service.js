@@ -56,7 +56,10 @@ const sendOtp = async (email) => {
   const result = await emailService.sendAdminOtpEmail(normalized, otp);
   if (!result || result.success === false) {
     logger.error('Failed to send admin OTP email', result && result.error);
-    throw ApiError.internal('Failed to send OTP email. Please try again.');
+    if (emailService.getEmailTransport() === 'smtp') {
+      throw ApiError.internal('Email service is not configured on the server. Add RESEND_API_KEY in the Render environment, then try again.');
+    }
+    throw ApiError.internal(`Failed to send OTP email: ${result?.error || 'unknown error'}`);
   }
   return { message: 'OTP sent to your email' };
 };
