@@ -5,6 +5,7 @@
 
 const nodemailer = require('nodemailer');
 const config = require('./index');
+const logger = require('../utils/logger');
 
 /**
  * Configure Nodemailer SMTP transporter
@@ -29,22 +30,50 @@ const transporter = nodemailer.createTransport({
   }
 });
 
+const smtpErrorMeta = (error) => ({
+  name: error?.name || 'Error',
+  code: error?.code || null,
+  command: error?.command || null,
+  responseCode: error?.responseCode || null,
+  // Nodemailer auth errors never include the password. Keep only the message, not the full error/config.
+  message: String(error?.message || 'SMTP error').slice(0, 500)
+});
+
 /**
  * Verify SMTP connection configuration
  * @returns {Promise<boolean>}
  */
 const verifyEmailConnection = async () => {
   if (!config.email.user || !config.email.password) {
-    console.warn('[Email] SMTP credentials not fully configured. Email sending may fail.');
+    logger.warn('SMTP credentials are not fully configured. Email sending will fail.', {
+      event: 'email_smtp_verify',
+      provider: 'smtp',
+      host: config.email.host,
+      port: config.email.port,
+      reason: 'missing_credentials'
+    });
     return false;
   }
 
   try {
     await transporter.verify();
-    console.log('[Email] SMTP connection verified successfully.');
+    logger.info('SMTP connection verified successfully.', {
+      event: 'email_smtp_verify',
+      provider: 'smtp',
+      host: config.email.host,
+      port: config.email.port,
+      ok: true
+    });
     return true;
   } catch (error) {
-    console.warn(`[Email] SMTP verification warning: ${error.message}`);
+    logger.error('SMTP connection verification failed.', {
+      event: 'email_smtp_verify',
+      provider: 'smtp',
+      host: config.email.host,
+      port: config.email.port,
+      ok: false,
+      error: smtpErrorMeta(error)
+    });
     return false;
   }
 };

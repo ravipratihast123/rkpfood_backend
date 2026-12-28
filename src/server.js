@@ -63,12 +63,29 @@ const startServer = async () => {
     initializeFirebase();
 
     // Show which email transport is active (no secrets are logged)
-    const emailTransport = require('./services/email.service').getEmailTransport();
-    if (emailTransport === 'smtp') {
-      logger.info(`[Email] Using SMTP (${config.email.host}:${config.email.port}). Render blocks SMTP ports; set RESEND_API_KEY, SENDGRID_API_KEY or BREVO_API_KEY there.`);
+    const emailService = require('./services/email.service');
+    const emailStatus = emailService.getEmailStatus();
+    const sender = emailService.parseSender(emailStatus.transport).email || 'not set';
+    logger.info('Email transport selected.', {
+      event: 'email_startup',
+      provider: emailStatus.transport,
+      configured: emailStatus.configured,
+      sender,
+      renderFreeSmtpBlocked: emailStatus.smtpBlockedOnRenderFree
+    });
+    if (emailStatus.transport === 'smtp') {
+      if (emailStatus.smtpBlockedOnRenderFree) {
+        logger.warn('SMTP is blocked on Render Free (ports 25, 465, 587). Use a Render paid instance for Gmail SMTP, or set EMAIL_PROVIDER=gmail_api with GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN, GMAIL_SENDER_EMAIL (HTTPS OAuth2).');
+      } else {
+        logger.info(`Using Gmail SMTP (${config.email.host}:${config.email.port}).`);
+      }
     } else {
-      logger.info(`[Email] Using ${emailTransport} HTTPS API (port 443). Sender: ${require('./services/email.service').parseSender().email || 'not set'}`);
+      logger.info(`Using ${emailStatus.transport} HTTPS API (port 443).`);
     }
+    // Verify email connectivity in the background; do not block or crash server start.
+    emailService.verifyEmailTransport().catch((error) => {
+      logger.error('Email transport verification task failed.', { event: 'email_verify', error: { message: error.message } });
+    });
 
     // 3. Start cron jobs
     startJobs();

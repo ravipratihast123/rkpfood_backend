@@ -60,7 +60,7 @@ const config = {
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
   },
 
-  // Email configuration (SMTP, or Brevo HTTPS API when BREVO_API_KEY is set)
+  // Email configuration (Gmail SMTP, Gmail API over HTTPS, or Brevo/Resend/SendGrid HTTPS API)
   email: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
     port: parseInt(process.env.SMTP_PORT, 10) || 587,
@@ -68,24 +68,40 @@ const config = {
     user: process.env.SMTP_USER || '',
     password: process.env.SMTP_PASSWORD || '',
     from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>',
-    // Optional: force one transport: 'resend', 'sendgrid', 'brevo' or 'smtp'.
-    // When empty, the first configured HTTPS API key is used.
+    // Optional: force one transport: 'gmail_api', 'resend', 'sendgrid', 'brevo' or 'smtp'.
+    // When empty, the first configured HTTPS transport is used (Gmail API first), then SMTP.
     provider: (process.env.EMAIL_PROVIDER || '').trim().toLowerCase(),
+    // Gmail API over HTTPS (port 443) with OAuth2. Works on Render Free, where SMTP ports are blocked.
+    // Required Google OAuth scopes: https://www.googleapis.com/auth/gmail.send
+    gmailApi: {
+      clientId: process.env.GMAIL_CLIENT_ID || '',
+      clientSecret: process.env.GMAIL_CLIENT_SECRET || '',
+      refreshToken: process.env.GMAIL_REFRESH_TOKEN || '',
+      senderEmail: process.env.GMAIL_SENDER_EMAIL || '',
+      tokenUrl: process.env.GMAIL_TOKEN_URL || 'https://oauth2.googleapis.com/token',
+      apiUrl: process.env.GMAIL_API_URL || 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
+    },
     // HTTPS APIs over port 443. Needed on Render free web services, which block SMTP ports.
     apiKey: process.env.BREVO_API_KEY || '',
     apiUrl: process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email',
+    brevoVerifyUrl: process.env.BREVO_VERIFY_URL || 'https://api.brevo.com/v3/account',
     // Sender for the Brevo API. Must be a verified sender in Brevo.
     brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || '',
     brevoSenderName: process.env.BREVO_SENDER_NAME || '',
     // Resend (https://resend.com). Without a domain, onboarding@resend.dev
     // can send only to the email address of the Resend account owner.
     resendApiKey: process.env.RESEND_API_KEY || '',
-    resendFrom: process.env.RESEND_FROM || '',
+    // Accept EMAIL_FROM as an alias because it is commonly used in Render setup.
+    resendFrom: process.env.RESEND_FROM || process.env.EMAIL_FROM || '',
     resendApiUrl: process.env.RESEND_API_URL || 'https://api.resend.com/emails',
+    resendVerifyUrl: process.env.RESEND_VERIFY_URL || 'https://api.resend.com/domains',
+    // Svix signing secret from the Resend webhook (starts with whsec_).
+    resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET || '',
     // SendGrid (https://sendgrid.com). Sender must be verified in SendGrid.
     sendgridApiKey: process.env.SENDGRID_API_KEY || '',
     sendgridFrom: process.env.SENDGRID_FROM || '',
-    sendgridApiUrl: process.env.SENDGRID_API_URL || 'https://api.sendgrid.com/v3/mail/send'
+    sendgridApiUrl: process.env.SENDGRID_API_URL || 'https://api.sendgrid.com/v3/mail/send',
+    sendgridVerifyUrl: process.env.SENDGRID_VERIFY_URL || 'https://api.sendgrid.com/v3/scopes'
   },
 
   // Client and Service URLs

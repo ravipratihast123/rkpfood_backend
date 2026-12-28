@@ -405,9 +405,24 @@ const forgotPassword = async (email) => {
   const resetUrl = `${config.urls.client}/reset-password?token=${resetToken}&email=${encodeURIComponent(normalizedEmail)}`;
 
   try {
-    await emailService.sendPasswordResetEmail(user, resetUrl, resetToken);
+    const emailResult = await emailService.sendPasswordResetEmail(user, resetUrl, resetToken);
+    if (!emailResult || emailResult.success !== true) {
+      logger.error('Password reset email sending failed.', {
+        event: 'password_reset_email_failed',
+        userId: String(user._id),
+        error: emailResult?.error || 'Unknown email error',
+        errorCode: emailResult?.errorCode || 'EMAIL_SEND_FAILED'
+      });
+      throw new ApiError(502, 'Failed to send password reset email. Please try again later.', [], 'EMAIL_SEND_FAILED');
+    }
   } catch (error) {
-    logger.error('Password reset email sending failed:', error.message);
+    if (error instanceof ApiError) throw error;
+    logger.error('Password reset email sending failed.', {
+      event: 'password_reset_email_failed',
+      userId: String(user._id),
+      error: error.message
+    });
+    throw new ApiError(502, 'Failed to send password reset email. Please try again later.', [], 'EMAIL_SEND_FAILED');
   }
   return { message: 'Password reset link sent to your email.' };
 };

@@ -725,9 +725,14 @@ const prepareDeliveryOtpForShipped = async (sub, orderLabel) => {
   }
   if (sub.user && sub.user.email) {
     const label = orderLabel || sub.subOrderId;
-    await emailService.sendDeliveryOtpEmail(sub.user, otp, label).catch((err) => {
-      logger.warn(`Failed to send delivery OTP email: ${err.message}`);
-    });
+    try {
+      const emailResult = await emailService.sendDeliveryOtpEmail(sub.user, otp, label);
+      if (!emailResult || emailResult.success !== true) {
+        logger.warn(`Failed to send delivery OTP email for ${label}: ${emailResult?.error || 'Unknown email error'}`);
+      }
+    } catch (err) {
+      logger.warn(`Failed to send delivery OTP email for ${label}: ${err.message}`);
+    }
   }
 };
 

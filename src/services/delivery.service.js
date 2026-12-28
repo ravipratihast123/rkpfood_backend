@@ -622,9 +622,14 @@ const updateStatus = async (subOrderId, userId, newStatus) => {
   // The customer then shares this OTP with the partner to complete delivery.
   if (sub.user && sub.user.email) {
     const orderLabel = (sub.parentOrder && sub.parentOrder.orderId) || sub.subOrderId;
-    await emailService.sendDeliveryOtpEmail(sub.user, otp, orderLabel).catch((err) => {
-      logger.warn(`Failed to send delivery OTP email: ${err.message}`);
-    });
+    try {
+      const emailResult = await emailService.sendDeliveryOtpEmail(sub.user, otp, orderLabel);
+      if (!emailResult || emailResult.success !== true) {
+        logger.warn(`Failed to send delivery OTP email for ${orderLabel}: ${emailResult?.error || 'Unknown email error'}`);
+      }
+    } catch (err) {
+      logger.warn(`Failed to send delivery OTP email for ${orderLabel}: ${err.message}`);
+    }
   } else {
     logger.warn(`Delivery OTP email skipped for ${sub.subOrderId}: customer email missing`);
   }

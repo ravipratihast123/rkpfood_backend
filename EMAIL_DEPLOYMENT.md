@@ -1,0 +1,106 @@
+# Email delivery setup (Render + Gmail)
+
+## Why Gmail SMTP fails on Render Free
+
+Render Free blocks outbound SMTP ports 25, 465 and 587. Gmail SMTP uses 587 or 465, so it cannot connect from a Render Free web service. Changing the SMTP port, DNS, TLS settings or Gmail password will not fix this network block.
+
+The backend keeps all existing email templates, PDF attachments, OTP flows, KYC mails, delivery OTP mails, invoices and APIs. Only the email transport setup is hardened.
+
+## Option A: Gmail API over HTTPS (works on Render Free)
+
+Gmail API uses HTTPS port 443 with OAuth2. It sends from the same Gmail account and does not use SMTP ports.
+
+1. Create a Google Cloud project and enable **Gmail API**.
+2. Create an OAuth client (Desktop app) and note `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET`.
+3. Create a refresh token for the sender Gmail account with scope `https://www.googleapis.com/auth/gmail.send`. One way is the Google OAuth 2.0 Playground with your own OAuth client ID and secret; exchange the authorization code for refresh token.
+4. Set these Render environment variables (Render Dashboard -> your service -> Environment):
+
+```env
+NODE_ENV=production
+EMAIL_PROVIDER=gmail_api
+GMAIL_CLIENT_ID=...
+GMAIL_CLIENT_SECRET=...
+GMAIL_REFRESH_TOKEN=...
+GMAIL_SENDER_EMAIL=your-email@gmail.com
+SMTP_FROM="R.K.P Food <your-email@gmail.com>"
+```
+
+5. Redeploy the backend. Check `GET https://rkpfood-backend-5.onrender.com/api/v1/health`:
+   - `emailTransport` must be `gmail_api`
+   - `emailConfigured` must be `true`
+   - `smtpBlockedOnRenderFree` must be `false`
+
+Do not put these values in Flutter apps, frontend code, GitHub or logs.
+
+## Option B: Keep Gmail SMTP (requires Render paid compute)
+
+If Gmail SMTP must stay mandatory, the backend must run on a Render paid instance. Render paid instances allow outbound SMTP ports 465/587. Render Free is not supported for Gmail SMTP.
+
+Set these Render environment variables:
+
+```env
+NODE_ENV=production
+EMAIL_PROVIDER=smtp
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-email@gmail.com
+SMTP_PASSWORD=your-16-character-gmail-app-password
+SMTP_FROM="R.K.P Food <your-email@gmail.com>"
+```
+
+Use a Gmail App Password with 2-Step Verification enabled. Do not use the normal Gmail account password.
+
+## Option C: Existing HTTPS providers
+
+The existing `email.service.js` also supports Brevo, Resend and SendGrid over HTTPS (port 443). These work on Render Free. Set `EMAIL_PROVIDER` to `brevo`, `resend` or `sendgrid` and the matching API key and verified sender variables from `.env.example`.
+
+For Resend:
+
+```env
+EMAIL_PROVIDER=resend
+RESEND_API_KEY=...
+RESEND_FROM="R.K.P Food <onboarding@resend.dev>"
+# EMAIL_FROM is accepted as an alias for RESEND_FROM.
+```
+
+Resend's free `onboarding@resend.dev` sender can send only to the email address of the Resend account owner. To send OTP and order emails to customers, verify a domain in Resend and use an address on that domain in `RESEND_FROM` or `EMAIL_FROM`.
+
+## Security fix: leaked example credentials
+
+`backend/.env.example` previously contained real credentials, including the Gmail App Password. It has been replaced with placeholders. Because the old file exists in Git history:
+
+- Revoke the old Gmail App Password in Google Account -> Security -> App passwords.
+- Create a new App Password (for SMTP) or new OAuth refresh token (for Gmail API) and update only Render/local `.env`.
+- Rotate any other credentials that were present in the old `.env.example` (Firebase private key, Cloudinary keys, Razorpay secret, JWT secrets).
+- Keep `backend/.env` untracked. Never commit real environment values.
+
+## Error logging and acceptance behavior
+
+- Startup logs show the selected transport, sender, and whether it is configured. No passwords or tokens are logged.
+- Connection verification runs at startup and is logged with structured fields.
+- `sendEmail` returns `success: false` with an error code for SMTP auth errors, rejected recipients, missing provider message IDs and network/timeouts.
+- `success: true` means the provider accepted the message and returned a message ID. It does not mean the recipient's inbox received it. Check provider bounce/spam reports and the destination inbox for final receipt.
+- `GET /api/v1/health` shows `emailTransport`, `emailConfigured` and `smtpBlockedOnRenderFree`.
+
+## Tests
+
+Run from `backend/`:
+
+```bash
+# Failure handling, provider acceptance checks, Gmail API HTTPS transport (no network)
+node tests/email_service_unit.js
+
+# Sends all 18 existing email workflows and verifies Gmail inbox receipt over IMAP
+node tests/email_delivery_e2e.js
+```
+
+The end-to-end test uses the active transport. With Gmail SMTP it also logs into `imap.gmail.com:993` with `SMTP_USER`/`SMTP_PASSWORD` and checks each `Message-ID` in `INBOX`. It sends the test messages to `SMTP_USER` itself. Set `EMAIL_TEST_SKIP_IMAP=1` only if IMAP verification is not possible.
+
+Existing focused scripts remain available:
+
+```bash
+node tests/admin_registration_otp_e2e.js
+node tests/delivery_man_onboarding_e2e.js
+node tests/delivery_otp_email_flow.js
+node tests/order_invoice_e2e.js
+```

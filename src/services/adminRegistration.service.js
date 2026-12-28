@@ -56,8 +56,8 @@ const sendOtp = async (email) => {
   const result = await emailService.sendAdminOtpEmail(normalized, otp);
   if (!result || result.success === false) {
     logger.error('Failed to send admin OTP email', result && result.error);
-    if (emailService.getEmailTransport() === 'smtp') {
-      throw ApiError.internal('Email service is not configured on the server. Add RESEND_API_KEY in the Render environment, then try again.');
+    if (!emailService.isTransportConfigured()) {
+      throw ApiError.internal('Email service is not configured on the server. Render Free blocks SMTP; configure Gmail API (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN, GMAIL_SENDER_EMAIL) or another HTTPS email provider, then try again.');
     }
     throw ApiError.internal(`Failed to send OTP email: ${result?.error || 'unknown error'}`);
   }

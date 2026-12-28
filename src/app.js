@@ -132,6 +132,7 @@ const checkHealth = (_req, res) => {
   const status = isDbConnected ? 'healthy' : 'unhealthy';
   const statusCode = isDbConnected ? 200 : 503;
 
+  const emailStatus = require('./services/email.service').getEmailStatus();
   res.status(statusCode).json({
     success: isDbConnected,
     message: isDbConnected ? 'Server is healthy' : 'Database disconnected',
@@ -141,7 +142,9 @@ const checkHealth = (_req, res) => {
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       environment: config.env,
-      emailTransport: require('./services/email.service').getEmailTransport(),
+      emailTransport: emailStatus.transport,
+      emailConfigured: emailStatus.configured,
+      smtpBlockedOnRenderFree: emailStatus.smtpBlockedOnRenderFree,
       version: '1.0.0'
     }
   });

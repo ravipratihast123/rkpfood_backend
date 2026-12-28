@@ -311,4 +311,105 @@ const razorpayWebhook = catchAsync(async (req, res) => {
   res.status(200).json({ success: true, message: 'Webhook processed' });
 });
 
-module.exports = { razorpayWebhook };
+// Verifies Resend webhook requests signed with Svix headers.
+const verifyResendWebhookSignature = (req, secret = config.email.resendWebhookSecret, toleranceSeconds = 300) => {
+  if (!secret) return false;
+  const id = req.headers['svix-id'];
+  const timestamp = req.headers['svix-timestamp'];
+  const signatureHeader = req.headers['svix-signature'];
+  if (!id || !timestamp || !signatureHeader) return false;
+  const timestampNumber = Number(timestamp);
+  if (!Number.isFinite(timestampNumber)) return false;
+  if (toleranceSeconds > 0 && Math.abs(Math.floor(Date.now() / 1000) - timestampNumber) > toleranceSeconds) {
+    return false;
+  }
+  let secretBytes;
+  try {
+    const rawSecret = String(secret).startsWith('whsec_') ? String(secret).slice(6) : String(secret);
+    secretBytes = Buffer.from(rawSecret, 'base64');
+  } catch (_) {
+    return false;
+  }
+  const signedContent = `${id}.${timestamp}.${getRawPayload(req).toString('utf8')}`;
+  const expected = crypto.createHmac('sha256', secretBytes).update(signedContent).digest('base64');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const signatures = String(signatureHeader)
+    .split(' ')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => (part.startsWith('v1,') ? part.slice(3) : part));
+  return signatures.some((signature) => {
+    const sigBuf = Buffer.from(signature, 'utf8');
+    return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+  });
+};
+
+// Resend webhook: tracks actual delivery status (delivered, bounced, failed...) in EmailDelivery.
+const resendWebhook = catchAsync(async (req, res) => {
+  if (!config.email.resendWebhookSecret) {
+    logger.warn('Resend webhook received but RESEND_WEBHOOK_SECRET is not configured.');
+    return res.status(503).json({ success: false, message: 'Resend webhook secret is not configured', code: 'WEBHOOK_NOT_CONFIGURED' });
+  }
+
+  const eventId = String(req.headers['svix-id'] || '').trim();
+  if (!eventId) {
+    return res.status(400).json({ success: false, message: 'Missing webhook event id', code: 'MISSING_EVENT_ID' });
+  }
+  if (!verifyResendWebhookSignature(req)) {
+    logger.warn('Invalid Resend webhook signature.');
+    return res.status(400).json({ success: false, message: 'Invalid signature', code: 'INVALID_WEBHOOK' });
+  }
+
+  const eventType = String(req.body?.type || 'unknown');
+  const data = req.body?.data || {};
+  let claim;
+  try {
+    claim = await WebhookEvent.create({
+      eventId,
+      provider: 'resend',
+      event: eventType,
+      status: 'processing'
+    });
+  } catch (err) {
+    if (err && err.code === 11000) {
+      logger.info('Duplicate Resend webhook ignored.', { event: 'resend_webhook', eventType, eventId });
+      return res.status(200).json({ success: true, message: 'Webhook already processed', duplicate: true });
+    }
+    throw err;
+  }
+
+  try {
+    const emailId = data?.email_id || data?.id || null;
+    if (!emailId) {
+      logger.warn('Resend webhook ignored: missing email_id.', { event: 'resend_webhook', eventType, eventId });
+      claim.status = 'processed';
+      claim.processedAt = new Date();
+      await claim.save();
+      return res.status(200).json({ success: true, message: 'Webhook ignored' });
+    }
+    const emailService = require('../services/email.service');
+    const delivery = await emailService.applyResendWebhookEvent({ eventId, eventType, data });
+    claim.status = 'processed';
+    claim.processedAt = new Date();
+    await claim.save();
+    logger.info('Resend webhook processed.', {
+      event: 'resend_webhook',
+      eventType,
+      eventId,
+      emailId,
+      status: delivery?.status || 'unknown'
+    });
+    return res.status(200).json({ success: true, message: 'Webhook processed' });
+  } catch (err) {
+    await WebhookEvent.deleteOne({ _id: claim._id }).catch(() => {});
+    logger.error('Resend webhook processing failed.', {
+      event: 'resend_webhook_failed',
+      eventType,
+      eventId,
+      error: { message: err.message }
+    });
+    return res.status(500).json({ success: false, message: 'Webhook processing failed. Retry required.', code: 'WEBHOOK_PROCESSING_FAILED' });
+  }
+});
+
+module.exports = { razorpayWebhook, resendWebhook, verifyResendWebhookSignature };

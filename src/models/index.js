@@ -47,6 +47,7 @@ const DeviceToken = require('./deviceToken.model');
 const ChatThread = require('./chatThread.model');
 const ChatMessage = require('./chatMessage.model');
 const WebhookEvent = require('./webhookEvent.model');
+const EmailDelivery = require('./emailDelivery.model');
 
 module.exports = {
   Wallet: require('./wallet.model'),
@@ -96,6 +97,7 @@ module.exports = {
   ChatThread,
   ChatMessage,
   WebhookEvent,
+  EmailDelivery,
   DeliveryLocation: require('./deliveryLocation.model'),
   DeliveryMan: require('./deliveryMan.model')
 };

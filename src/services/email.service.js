@@ -1,7 +1,9 @@
 /**
  * @file Email Service
  */
-const { transporter } = require('../config/email');
+const crypto = require('crypto');
+const MailComposer = require('nodemailer/lib/mail-composer');
+const { transporter, verifyEmailConnection } = require('../config/email');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { formatCurrency } = require('../utils/helpers');
@@ -9,18 +11,36 @@ const { formatCurrency } = require('../utils/helpers');
 const toBase64 = (content) =>
   Buffer.isBuffer(content) ? content.toString('base64') : Buffer.from(content || '').toString('base64');
 
-// Picks the transport. HTTPS API keys win over SMTP because Render free web
+const TRANSPORT_LABELS = {
+  smtp: 'smtp',
+  gmail_api: 'gmail_api',
+  resend: 'resend',
+  sendgrid: 'sendgrid',
+  brevo: 'brevo'
+};
+
+const normalizeProvider = (value = config.email.provider) => String(value || '').trim().toLowerCase().replace(/-/g, '_');
+
+const isGmailApiConfigured = () => Boolean(
+  config.email.gmailApi.clientId &&
+  config.email.gmailApi.clientSecret &&
+  config.email.gmailApi.refreshToken
+);
+
+// Picks the transport. HTTPS transports win over SMTP because Render free web
 // services block outbound SMTP ports 25, 465 and 587.
 const getEmailTransport = () => {
-  const forced = config.email.provider;
-  if (forced === 'resend' && config.email.resendApiKey) return 'resend';
-  if (forced === 'sendgrid' && config.email.sendgridApiKey) return 'sendgrid';
-  if (forced === 'brevo' && config.email.apiKey) return 'brevo';
-  if (forced === 'smtp') return 'smtp';
-  if (config.email.resendApiKey) return 'resend';
-  if (config.email.sendgridApiKey) return 'sendgrid';
-  if (config.email.apiKey) return 'brevo';
-  return 'smtp';
+  const forced = normalizeProvider();
+  if (forced === 'gmail' || forced === 'gmail_api' || forced === 'gmailapi') return TRANSPORT_LABELS.gmail_api;
+  if (forced === 'resend') return TRANSPORT_LABELS.resend;
+  if (forced === 'sendgrid') return TRANSPORT_LABELS.sendgrid;
+  if (forced === 'brevo') return TRANSPORT_LABELS.brevo;
+  if (forced === 'smtp') return TRANSPORT_LABELS.smtp;
+  if (isGmailApiConfigured()) return TRANSPORT_LABELS.gmail_api;
+  if (config.email.resendApiKey) return TRANSPORT_LABELS.resend;
+  if (config.email.sendgridApiKey) return TRANSPORT_LABELS.sendgrid;
+  if (config.email.apiKey) return TRANSPORT_LABELS.brevo;
+  return TRANSPORT_LABELS.smtp;
 };
 
 const parseSender = (transport = getEmailTransport()) => {
@@ -34,6 +54,7 @@ const parseSender = (transport = getEmailTransport()) => {
 
   const fallbackName = config.email.brevoSenderName || config.platform.name;
   const candidates = [];
+  if (transport === 'gmail_api') candidates.push(config.email.gmailApi.senderEmail, config.email.from, config.email.user);
   if (transport === 'resend') candidates.push(config.email.resendFrom);
   if (transport === 'sendgrid') candidates.push(config.email.sendgridFrom);
   if (transport === 'brevo') candidates.push(config.email.brevoSenderEmail, config.email.from);
@@ -55,6 +76,73 @@ const parseSender = (transport = getEmailTransport()) => {
   return { name: fallbackName, email: '' };
 };
 
+const secretValues = () => [
+  config.email.password,
+  config.email.apiKey,
+  config.email.resendApiKey,
+  config.email.sendgridApiKey,
+  config.email.gmailApi.clientSecret,
+  config.email.gmailApi.refreshToken
+].filter((value) => typeof value === 'string' && value.length >= 4);
+
+const redactSecrets = (text) => {
+  let output = String(text || '');
+  for (const secret of secretValues()) {
+    output = output.split(secret).join('[redacted]');
+  }
+  return output;
+};
+
+const emailError = (message, { code = 'EMAIL_SEND_FAILED', provider = getEmailTransport(), retryable } = {}) => {
+  const error = new Error(redactSecrets(message));
+  error.code = code;
+  error.provider = provider;
+  if (retryable !== undefined) error.retryable = retryable;
+  return error;
+};
+
+const isRetryableError = (error) => {
+  if (!error) return false;
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return true;
+  return ['ETIMEDOUT', 'ECONNRESET', 'ESOCKET', 'EDNS', 'EAI_AGAIN'].includes(error.code);
+};
+
+const errorMeta = (error) => ({
+  name: error?.name || 'Error',
+  code: error?.code || 'EMAIL_SEND_FAILED',
+  command: error?.command || null,
+  responseCode: error?.responseCode || null,
+  provider: error?.provider || null,
+  retryable: Boolean(error?.retryable),
+  message: redactSecrets(error?.message || 'Unknown email error').slice(0, 500)
+});
+
+const maskEmail = (email) => {
+  const [local = '', domain = ''] = String(email || '').split('@');
+  if (!domain) return '[invalid]';
+  return `${local.slice(0, 1) || '*'}***@${domain}`;
+};
+
+const isEmailAddress = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(value || '').trim());
+
+// Accepts one address, comma-separated addresses, or an array of addresses.
+const normalizeRecipients = (to) => {
+  const rawList = Array.isArray(to) ? to : [to];
+  const flattened = rawList
+    .flatMap((value) => String(value || '').split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const unique = [...new Set(flattened.map((value) => value.toLowerCase()))];
+  if (unique.length === 0 || unique.some((value) => !isEmailAddress(value))) {
+    throw emailError('Invalid recipient email address.', { code: 'EMAIL_INVALID_RECIPIENT' });
+  }
+  return unique;
+};
+
+// Hash sensitive values (such as OTPs) before using them in an idempotency key.
+const hashIdempotencyKey = (...parts) =>
+  crypto.createHash('sha256').update(parts.map((part) => String(part ?? '')).join('|')).digest('hex');
+
 const readErrorBody = async (response) => {
   const text = await response.text();
   try {
@@ -64,19 +152,43 @@ const readErrorBody = async (response) => {
   }
 };
 
-const describeHttpError = (data, fallback) => {
-  const message = data?.message || data?.error_description || '';
-  const errText = Array.isArray(data?.errors) ? data.errors.map((e) => e.message || e).join('; ') : '';
-  return message || errText || data?.error || data?.name || fallback;
+const describeHttpError = (data, fallback) =>
+  redactSecrets(
+    data?.message ||
+      data?.error_description ||
+      (Array.isArray(data?.errors) ? data.errors.map((e) => e.message || e).join('; ') : '') ||
+      data?.error ||
+      data?.name ||
+      fallback
+  );
+
+const requestProvider = async (url, options, { provider, label, timeoutMs = 20000 }) => {
+  let response;
+  try {
+    response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (error) {
+    throw emailError(`${label} request failed: ${error.message}`, {
+      provider,
+      code: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'EMAIL_PROVIDER_TIMEOUT' : 'EMAIL_PROVIDER_NETWORK_ERROR',
+      retryable: true
+    });
+  }
+  const data = await readErrorBody(response);
+  return { response, data };
 };
 
 // Sends mail through the Brevo HTTPS API (port 443).
-const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
+const sendViaBrevoApi = async (to, subject, html, attachments = [], text = '') => {
+  const sender = parseSender('brevo');
+  if (!sender.email) throw emailError('BREVO_SENDER_EMAIL (or SMTP_FROM) is not configured.', { provider: 'brevo', code: 'EMAIL_NOT_CONFIGURED' });
+  if (!config.email.apiKey) throw emailError('BREVO_API_KEY is not configured.', { provider: 'brevo', code: 'EMAIL_NOT_CONFIGURED' });
+  const recipients = normalizeRecipients(to);
   const payload = {
-    sender: parseSender('brevo'),
-    to: [{ email: to }],
+    sender,
+    to: recipients.map((email) => ({ email })),
     subject,
     htmlContent: html,
+    ...(text ? { textContent: text } : {}),
     ...(attachments && attachments.length
       ? {
           attachment: attachments.map((a) => ({
@@ -86,32 +198,40 @@ const sendViaBrevoApi = async (to, subject, html, attachments = []) => {
         }
       : {})
   };
-  const response = await fetch(config.email.apiUrl, {
+  const { response, data } = await requestProvider(config.email.apiUrl, {
     method: 'POST',
     headers: {
-      'accept': 'application/json',
+      accept: 'application/json',
       'content-type': 'application/json',
       'api-key': config.email.apiKey
     },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000)
-  });
-  const data = await readErrorBody(response);
+    body: JSON.stringify(payload)
+  }, { provider: 'brevo', label: 'Brevo API' });
   if (!response.ok) {
-    throw new Error(describeHttpError(data, `Brevo API error (${response.status})`));
+    throw emailError(describeHttpError(data, `Brevo API error (${response.status})`), {
+      provider: 'brevo',
+      code: 'EMAIL_PROVIDER_REJECTED',
+      retryable: response.status === 429 || response.status >= 500
+    });
   }
-  return data.messageId ? String(data.messageId) : 'brevo-accepted';
+  if (!data.messageId) {
+    throw emailError('Brevo API returned success without a message id.', { provider: 'brevo', code: 'EMAIL_ACCEPTANCE_UNCONFIRMED' });
+  }
+  return String(data.messageId);
 };
 
 // Sends mail through the Resend HTTPS API (port 443).
-const sendViaResendApi = async (to, subject, html, attachments = []) => {
+const sendViaResendApi = async (to, subject, html, attachments = [], text = '', options = {}) => {
   const sender = parseSender('resend');
-  if (!sender.email) throw new Error('RESEND_FROM is not set and no sender email is configured.');
+  if (!sender.email) throw emailError('RESEND_FROM or EMAIL_FROM is not configured.', { provider: 'resend', code: 'EMAIL_NOT_CONFIGURED' });
+  if (!config.email.resendApiKey) throw emailError('RESEND_API_KEY is not configured.', { provider: 'resend', code: 'EMAIL_NOT_CONFIGURED' });
+  const recipients = normalizeRecipients(to);
   const payload = {
     from: sender.name ? `${sender.name} <${sender.email}>` : sender.email,
-    to: [to],
+    to: recipients,
     subject,
     html,
+    ...(text ? { text } : {}),
     ...(attachments && attachments.length
       ? {
           attachments: attachments.map((a) => ({
@@ -121,32 +241,203 @@ const sendViaResendApi = async (to, subject, html, attachments = []) => {
         }
       : {})
   };
-  const response = await fetch(config.email.resendApiUrl, {
+  // Resend idempotency keys expire after 24 hours; the same key and payload return the same email id.
+  const idempotencyKey = options.idempotencyKey ? String(options.idempotencyKey).slice(0, 256) : '';
+  const { response, data } = await requestProvider(config.email.resendApiUrl, {
     method: 'POST',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
-      authorization: `Bearer ${config.email.resendApiKey}`
+      authorization: `Bearer ${config.email.resendApiKey}`,
+      ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {})
     },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000)
-  });
-  const data = await readErrorBody(response);
+    body: JSON.stringify(payload)
+  }, { provider: 'resend', label: 'Resend API', timeoutMs: 15000 });
   if (!response.ok) {
-    throw new Error(describeHttpError(data, `Resend API error (${response.status})`));
+    throw emailError(describeHttpError(data, `Resend API error (${response.status})`), {
+      provider: 'resend',
+      code: response.status === 409 ? 'EMAIL_IDEMPOTENCY_CONFLICT' : 'EMAIL_PROVIDER_REJECTED',
+      retryable: response.status === 429 || response.status >= 500
+    });
   }
-  return data.id ? String(data.id) : 'resend-accepted';
+  if (!data.id) {
+    throw emailError('Resend API returned success without a message id.', { provider: 'resend', code: 'EMAIL_ACCEPTANCE_UNCONFIRMED' });
+  }
+  return String(data.id);
+};
+
+const RESEND_STATUS_BY_EVENT = {
+  'email.sent': 'sent',
+  'email.delivered': 'delivered',
+  'email.delivery_delayed': 'delivery_delayed',
+  'email.bounced': 'bounced',
+  'email.complained': 'complained',
+  'email.failed': 'failed',
+  'email.suppressed': 'suppressed',
+  'email.canceled': 'canceled',
+  'email.opened': 'delivered',
+  'email.clicked': 'delivered'
+};
+
+const resendStatusFromEvent = (eventType) => RESEND_STATUS_BY_EVENT[String(eventType || '').toLowerCase()] || 'unknown';
+
+const isDbReady = () => {
+  const mongoose = require('mongoose');
+  return mongoose.connection.readyState === 1;
+};
+
+const _getEmailDeliveryModel = () => require('../models/emailDelivery.model');
+
+const recordEmailAccepted = async ({ provider, messageId, recipients, subject, workflow = 'email', idempotencyKey = null, acceptedAt = new Date() }) => {
+  if (!messageId || !isDbReady()) return null;
+  try {
+    const EmailDelivery = _getEmailDeliveryModel();
+    return await EmailDelivery.findOneAndUpdate(
+      { providerMessageId: String(messageId) },
+      {
+        $setOnInsert: {
+          provider,
+          providerMessageId: String(messageId),
+          idempotencyKey: idempotencyKey || null,
+          workflow,
+          recipients,
+          subject: String(subject || '').slice(0, 300),
+          status: 'accepted',
+          lastEvent: 'accepted',
+          acceptedAt,
+          statusHistory: [{ status: 'accepted', lastEvent: 'accepted', source: 'provider_accept', at: acceptedAt }]
+        }
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (error) {
+    logger.warn('Email delivery tracking save failed.', {
+      event: 'email_track_failed',
+      provider,
+      messageId,
+      error: { code: error.code || null, message: redactSecrets(error.message || 'Unknown error').slice(0, 300) }
+    });
+    return null;
+  }
+};
+
+const applyDeliveryStatus = async ({ messageId, status, lastEvent, source, eventId = null, recipients = null, subject = null, error = null }) => {
+  if (!messageId || !isDbReady()) return null;
+  try {
+    const EmailDelivery = _getEmailDeliveryModel();
+    const now = new Date();
+    const update = {
+      $push: { statusHistory: { status, lastEvent: lastEvent || status, source, eventId, at: now } },
+      $set: { status, lastEvent: lastEvent || status, lastSyncedAt: now }
+    };
+    if (status === 'sent') update.$set.sentAt = now;
+    if (status === 'delivered') update.$set.deliveredAt = now;
+    if (['bounced', 'failed', 'suppressed', 'canceled'].includes(status)) update.$set.failedAt = now;
+    if (error) {
+      update.$set.error = {
+        code: error.code ? String(error.code).slice(0, 100) : null,
+        message: redactSecrets(error.message || 'Email delivery failed').slice(0, 300)
+      };
+    }
+    return await EmailDelivery.findOneAndUpdate(
+      { providerMessageId: String(messageId) },
+      {
+        ...update,
+        $setOnInsert: {
+          provider: 'resend',
+          providerMessageId: String(messageId),
+          workflow: 'email',
+          recipients: Array.isArray(recipients) ? recipients : [],
+          subject: subject ? String(subject).slice(0, 300) : '',
+          acceptedAt: now
+        }
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (err) {
+    logger.warn('Email delivery status update failed.', {
+      event: 'email_track_failed',
+      provider: 'resend',
+      messageId,
+      error: { code: err.code || null, message: redactSecrets(err.message || 'Unknown error').slice(0, 300) }
+    });
+    return null;
+  }
+};
+
+// Retrieves the latest Resend status for one sent email. Requires a key with email read access.
+const retrieveResendEmailStatus = async (messageId) => {
+  if (!config.email.resendApiKey) {
+    throw emailError('RESEND_API_KEY is not configured.', { provider: 'resend', code: 'EMAIL_NOT_CONFIGURED' });
+  }
+  const baseUrl = String(config.email.resendApiUrl || '').replace(/\/+$/, '');
+  const url = `${baseUrl}/${encodeURIComponent(String(messageId))}`;
+  const { response, data } = await requestProvider(url, {
+    method: 'GET',
+    headers: { accept: 'application/json', authorization: `Bearer ${config.email.resendApiKey}` }
+  }, { provider: 'resend', label: 'Resend status API', timeoutMs: 15000 });
+  if (!response.ok) {
+    const restricted = response.status === 401 && /restricted/i.test(String(data?.message || ''));
+    throw emailError(
+      describeHttpError(data, `Resend status API error (${response.status})`),
+      {
+        provider: 'resend',
+        code: restricted ? 'EMAIL_STATUS_PERMISSION_DENIED' : 'EMAIL_STATUS_FAILED',
+        retryable: response.status === 429 || response.status >= 500
+      }
+    );
+  }
+  return data;
+};
+
+// Syncs delivery status from Resend API and stores it in EmailDelivery.
+const syncResendDeliveryStatus = async (messageId) => {
+  const data = await retrieveResendEmailStatus(messageId);
+  const lastEvent = String(data?.last_event || 'unknown');
+  const status = resendStatusFromEvent(`email.${lastEvent}`);
+  return applyDeliveryStatus({
+    messageId,
+    status: status === 'unknown' ? 'unknown' : status,
+    lastEvent,
+    source: 'resend_api',
+    recipients: Array.isArray(data?.to) ? data.to : null
+  });
+};
+
+// Called by the Resend webhook controller after signature verification and event idempotency.
+const applyResendWebhookEvent = async ({ eventId = null, eventType, data = {} }) => {
+  const messageId = data?.email_id || data?.id;
+  if (!messageId) {
+    throw emailError('Resend webhook payload is missing email_id.', { provider: 'resend', code: 'WEBHOOK_PAYLOAD_INVALID' });
+  }
+  const status = resendStatusFromEvent(eventType);
+  const errorInfo = data?.error || null;
+  return applyDeliveryStatus({
+    messageId,
+    status,
+    lastEvent: String(eventType || 'unknown'),
+    source: 'resend_webhook',
+    eventId,
+    recipients: Array.isArray(data?.to) ? data.to : null,
+    subject: data?.subject || null,
+    error: errorInfo
+  });
 };
 
 // Sends mail through the SendGrid HTTPS API (port 443).
-const sendViaSendGridApi = async (to, subject, html, attachments = []) => {
+const sendViaSendGridApi = async (to, subject, html, attachments = [], text = '') => {
   const sender = parseSender('sendgrid');
-  if (!sender.email) throw new Error('SENDGRID_FROM is not set and no sender email is configured.');
+  if (!sender.email) throw emailError('SENDGRID_FROM (or SMTP_FROM) is not configured.', { provider: 'sendgrid', code: 'EMAIL_NOT_CONFIGURED' });
+  if (!config.email.sendgridApiKey) throw emailError('SENDGRID_API_KEY is not configured.', { provider: 'sendgrid', code: 'EMAIL_NOT_CONFIGURED' });
+  const recipients = normalizeRecipients(to);
   const payload = {
-    personalizations: [{ to: [{ email: to }] }],
+    personalizations: [{ to: recipients.map((email) => ({ email })) }],
     from: { email: sender.email, ...(sender.name ? { name: sender.name } : {}) },
     subject,
-    content: [{ type: 'text/html', value: html }],
+    content: [
+      ...(text ? [{ type: 'text/plain', value: text }] : []),
+      { type: 'text/html', value: html }
+    ],
     ...(attachments && attachments.length
       ? {
           attachments: attachments.map((a) => ({
@@ -157,49 +448,303 @@ const sendViaSendGridApi = async (to, subject, html, attachments = []) => {
         }
       : {})
   };
-  const response = await fetch(config.email.sendgridApiUrl, {
+  const { response, data } = await requestProvider(config.email.sendgridApiUrl, {
     method: 'POST',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
       authorization: `Bearer ${config.email.sendgridApiKey}`
     },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000)
-  });
+    body: JSON.stringify(payload)
+  }, { provider: 'sendgrid', label: 'SendGrid API' });
   if (!response.ok) {
-    const data = await readErrorBody(response);
-    throw new Error(describeHttpError(data, `SendGrid API error (${response.status})`));
+    throw emailError(describeHttpError(data, `SendGrid API error (${response.status})`), {
+      provider: 'sendgrid',
+      code: 'EMAIL_PROVIDER_REJECTED',
+      retryable: response.status === 429 || response.status >= 500
+    });
   }
-  return response.headers.get('x-message-id') || 'sendgrid-accepted';
+  const messageId = response.headers?.get?.('x-message-id');
+  if (!messageId) {
+    throw emailError('SendGrid API returned success without a message id.', { provider: 'sendgrid', code: 'EMAIL_ACCEPTANCE_UNCONFIRMED' });
+  }
+  return messageId;
 };
 
-// Low-level send with attachments. Uses the active transport.
-const sendMail = async ({ to, subject, html, text, attachments = [] }) => {
-  const transport = getEmailTransport();
-  if (transport === 'resend') return sendViaResendApi(to, subject, html, attachments);
-  if (transport === 'sendgrid') return sendViaSendGridApi(to, subject, html, attachments);
-  if (transport === 'brevo') return sendViaBrevoApi(to, subject, html, attachments);
-  const info = await transporter.sendMail({
-    from: config.email.from,
-    to,
+let cachedGmailToken = null;
+
+const getGmailAccessToken = async (forceRefresh = false) => {
+  const gmail = config.email.gmailApi;
+  if (!gmail.clientId || !gmail.clientSecret || !gmail.refreshToken) {
+    throw emailError('Gmail API OAuth2 credentials are not configured (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN).', {
+      provider: 'gmail_api',
+      code: 'EMAIL_NOT_CONFIGURED'
+    });
+  }
+  const credentialKey = `${gmail.tokenUrl}|${gmail.clientId}|${gmail.refreshToken}`;
+  if (!forceRefresh && cachedGmailToken && cachedGmailToken.key === credentialKey && cachedGmailToken.expiresAt > Date.now() + 60000) {
+    return cachedGmailToken.token;
+  }
+  const body = new URLSearchParams({
+    client_id: gmail.clientId,
+    client_secret: gmail.clientSecret,
+    refresh_token: gmail.refreshToken,
+    grant_type: 'refresh_token'
+  });
+  const { response, data } = await requestProvider(gmail.tokenUrl, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  }, { provider: 'gmail_api', label: 'Gmail OAuth token' });
+  if (!response.ok || !data.access_token) {
+    throw emailError(describeHttpError(data, `Gmail OAuth token error (${response.status})`), {
+      provider: 'gmail_api',
+      code: 'EMAIL_AUTH_FAILED',
+      retryable: false
+    });
+  }
+  const expiresIn = Math.max(60, Number(data.expires_in) || 3600);
+  cachedGmailToken = { key: credentialKey, token: data.access_token, expiresAt: Date.now() + expiresIn * 1000 };
+  return data.access_token;
+};
+
+// Sends mail through the Gmail API over HTTPS (port 443) with OAuth2.
+// This keeps Gmail as the provider on Render Free, where SMTP ports are blocked.
+const sendViaGmailApi = async (to, subject, html, attachments = [], text = '') => {
+  const sender = parseSender('gmail_api');
+  if (!sender.email) throw emailError('GMAIL_SENDER_EMAIL (or SMTP_FROM) is not configured.', { provider: 'gmail_api', code: 'EMAIL_NOT_CONFIGURED' });
+  const recipients = normalizeRecipients(to);
+  const accessToken = await getGmailAccessToken();
+  const mail = new MailComposer({
+    from: sender.name ? { name: sender.name, address: sender.email } : sender.email,
+    to: recipients.join(', '),
     subject,
     ...(text ? { text } : {}),
     html,
-    ...(attachments && attachments.length ? { attachments } : {})
+    ...(attachments && attachments.length
+      ? {
+          attachments: attachments.map((a) => ({
+            filename: a.filename,
+            content: a.content,
+            contentType: a.contentType
+          }))
+        }
+      : {})
   });
-  return info.messageId;
+  const mime = await mail.compile().build();
+  const raw = mime.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const { response, data } = await requestProvider(config.email.gmailApi.apiUrl, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      authorization: `Bearer ${accessToken}`
+    },
+    body: JSON.stringify({ raw })
+  }, { provider: 'gmail_api', label: 'Gmail API' });
+  if (!response.ok) {
+    throw emailError(describeHttpError(data, `Gmail API error (${response.status})`), {
+      provider: 'gmail_api',
+      code: 'EMAIL_PROVIDER_REJECTED',
+      retryable: response.status === 429 || response.status >= 500
+    });
+  }
+  if (!data.id) {
+    throw emailError('Gmail API returned success without a message id.', { provider: 'gmail_api', code: 'EMAIL_ACCEPTANCE_UNCONFIRMED' });
+  }
+  return String(data.id);
 };
 
-const sendEmail = async (to, subject, html, attachments = []) => {
-  try {
-    const messageId = await sendMail({ to, subject, html, attachments });
-    logger.info(`Email sent to ${to}: ${messageId}`);
-    return { success: true, messageId };
-  } catch (error) {
-    logger.error(`Email failed to ${to}:`, error);
-    return { success: false, error: error.message };
+// Low-level send with attachments. Uses the active transport.
+const sendMail = async ({ to, subject, html, text, attachments = [], idempotencyKey = null, workflow = 'email' }) => {
+  const transport = getEmailTransport();
+  const recipients = normalizeRecipients(to);
+  if (!subject || !html) {
+    throw emailError('Email subject and HTML body are required.', { code: 'EMAIL_INVALID_MESSAGE', provider: transport });
   }
+  try {
+    let messageId;
+    if (transport === 'gmail_api') {
+      messageId = await sendViaGmailApi(recipients, subject, html, attachments, text);
+    } else if (transport === 'resend') {
+      messageId = await sendViaResendApi(recipients, subject, html, attachments, text, { idempotencyKey });
+    } else if (transport === 'sendgrid') {
+      messageId = await sendViaSendGridApi(recipients, subject, html, attachments, text);
+    } else if (transport === 'brevo') {
+      messageId = await sendViaBrevoApi(recipients, subject, html, attachments, text);
+    } else {
+      if (!config.email.user || !config.email.password) {
+        throw emailError('SMTP credentials are not configured (SMTP_USER, SMTP_PASSWORD).', { code: 'EMAIL_NOT_CONFIGURED', provider: 'smtp' });
+      }
+      const info = await transporter.sendMail({
+        from: config.email.from,
+        to: recipients.join(', '),
+        subject,
+        ...(text ? { text } : {}),
+        html,
+        ...(attachments && attachments.length ? { attachments } : {})
+      });
+      const accepted = Array.isArray(info?.accepted) ? info.accepted : [];
+      const rejected = Array.isArray(info?.rejected) ? info.rejected : [];
+      if (rejected.length || accepted.length === 0) {
+        throw emailError('SMTP server did not accept the recipient address.', { code: 'SMTP_RECIPIENT_REJECTED', provider: 'smtp' });
+      }
+      if (!info?.messageId) {
+        throw emailError('SMTP server did not confirm message acceptance.', { code: 'EMAIL_ACCEPTANCE_UNCONFIRMED', provider: 'smtp' });
+      }
+      messageId = info.messageId;
+    }
+    await recordEmailAccepted({ provider: transport, messageId, recipients, subject, workflow, idempotencyKey });
+    return messageId;
+  } catch (error) {
+    if (!error.provider) error.provider = transport;
+    if (!error.code) error.code = 'EMAIL_SEND_FAILED';
+    if (error.retryable === undefined) error.retryable = isRetryableError(error);
+    throw error;
+  }
+};
+
+const sendEmail = async (to, subject, html, attachments = [], options = {}) => {
+  const transport = getEmailTransport();
+  const startedAt = Date.now();
+  const recipientText = Array.isArray(to) ? to.join(', ') : String(to || '');
+  try {
+    const recipients = normalizeRecipients(to);
+    const messageId = await sendMail({
+      to: recipients,
+      subject,
+      html,
+      attachments,
+      idempotencyKey: options.idempotencyKey || null,
+      workflow: options.workflow || 'email'
+    });
+    logger.info('Email accepted by provider.', {
+      event: 'email_accepted',
+      provider: transport,
+      to: recipients.map(maskEmail).join(', '),
+      recipientCount: recipients.length,
+      subject: String(subject || '').slice(0, 120),
+      messageId,
+      durationMs: Date.now() - startedAt
+    });
+    // Provider acceptance is not final inbox delivery. Tracking is stored in EmailDelivery.
+    return { success: true, status: 'accepted', messageId, provider: transport, recipientCount: recipients.length };
+  } catch (error) {
+    const meta = errorMeta(error);
+    logger.error('Email delivery failed.', {
+      event: 'email_failed',
+      provider: transport,
+      to: maskEmail(recipientText),
+      subject: String(subject || '').slice(0, 120),
+      durationMs: Date.now() - startedAt,
+      error: meta
+    });
+    return {
+      success: false,
+      status: 'failed',
+      error: meta.message,
+      errorCode: meta.code,
+      retryable: meta.retryable,
+      provider: transport
+    };
+  }
+};
+
+const isTransportConfigured = (transport = getEmailTransport()) => {
+  if (transport === 'smtp') return Boolean(config.email.host && config.email.user && config.email.password);
+  if (transport === 'gmail_api') return isGmailApiConfigured() && Boolean(parseSender('gmail_api').email);
+  if (transport === 'resend') return Boolean(config.email.resendApiKey && parseSender('resend').email);
+  if (transport === 'sendgrid') return Boolean(config.email.sendgridApiKey && parseSender('sendgrid').email);
+  if (transport === 'brevo') return Boolean(config.email.apiKey && parseSender('brevo').email);
+  return false;
+};
+
+const verifyProviderApi = async (transport) => {
+  if (transport === 'gmail_api') {
+    await getGmailAccessToken(true);
+    return;
+  }
+  const configs = {
+    resend: {
+      url: config.email.resendVerifyUrl,
+      headers: { accept: 'application/json', authorization: `Bearer ${config.email.resendApiKey}` }
+    },
+    sendgrid: {
+      url: config.email.sendgridVerifyUrl,
+      headers: { accept: 'application/json', authorization: `Bearer ${config.email.sendgridApiKey}` }
+    },
+    brevo: {
+      url: config.email.brevoVerifyUrl,
+      headers: { accept: 'application/json', 'api-key': config.email.apiKey }
+    }
+  };
+  const target = configs[transport];
+  if (!target) throw emailError(`Unsupported email transport: ${transport}`, { code: 'EMAIL_NOT_CONFIGURED', provider: transport });
+  const { response, data } = await requestProvider(target.url, {
+    method: 'GET',
+    headers: target.headers
+  }, { provider: transport, label: `${transport} verification`, timeoutMs: 10000 });
+  if (!response.ok) {
+    // A Resend key restricted to sending only cannot list domains, but it can send email.
+    // Delivery status is then confirmed by webhooks or a full-access key.
+    if (transport === 'resend' && response.status === 401 && /restricted/i.test(String(data?.message || ''))) {
+      logger.warn('Resend API key is send-only. Sending is enabled; delivery status needs webhooks or a full-access key.', {
+        event: 'email_verify',
+        provider: 'resend',
+        permission: 'send_only'
+      });
+      return { permission: 'send_only' };
+    }
+    throw emailError(describeHttpError(data, `${transport} verification failed (${response.status})`), {
+      provider: transport,
+      code: 'EMAIL_VERIFY_FAILED'
+    });
+  }
+  return { permission: 'full' };
+};
+
+// Verifies the active transport without sending an email or logging secrets.
+const verifyEmailTransport = async () => {
+  const transport = getEmailTransport();
+  const sender = parseSender(transport).email || null;
+  if (!isTransportConfigured(transport)) {
+    const info = { ok: false, transport, sender, reason: 'not_configured' };
+    logger.warn('Email transport is not configured.', { event: 'email_verify', ...info });
+    return info;
+  }
+  try {
+    if (transport === 'smtp') {
+      const ok = await verifyEmailConnection();
+      return { ok, transport, sender };
+    }
+    const details = await verifyProviderApi(transport);
+    const info = {
+      ok: true,
+      transport,
+      sender,
+      ...(details?.permission === 'send_only'
+        ? { permission: 'send_only', deliveryTracking: 'webhook_or_imap' }
+        : { permission: 'full' })
+    };
+    logger.info('Email transport verified successfully.', { event: 'email_verify', ...info });
+    return info;
+  } catch (error) {
+    const info = { ok: false, transport, sender, error: errorMeta(error) };
+    logger.error('Email transport verification failed.', { event: 'email_verify', ...info });
+    return info;
+  }
+};
+
+// Safe, secret-free status for health checks and startup logs.
+const getEmailStatus = () => {
+  const transport = getEmailTransport();
+  const isRender = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.RENDER_EXTERNAL_URL);
+  return {
+    transport,
+    configured: isTransportConfigured(transport),
+    smtpBlockedOnRenderFree: Boolean(isRender && transport === 'smtp'),
+    senderEmailAvailable: Boolean(parseSender(transport).email)
+  };
 };
 
 const buildTemplate = (title, content) => `
@@ -229,7 +774,10 @@ const sendWelcomeEmail = async (user) => {
     <p>Start exploring our marketplace to find amazing products.</p>
     <a href="${config.urls.client}" class="btn">Start Shopping</a>
   `);
-  return sendEmail(user.email, `Welcome to ${config.platform.name}`, html);
+  return sendEmail(user.email, `Welcome to ${config.platform.name}`, html, [], {
+    idempotencyKey: hashIdempotencyKey('welcome', user.email, user._id || user.name || ''),
+    workflow: 'welcome'
+  });
 };
 
 const sendOrderConfirmationEmail = async (user, order) => {
@@ -246,7 +794,10 @@ const sendOrderConfirmationEmail = async (user, order) => {
     <div class="info-row"><span class="info-label">Total</span> <span><strong>${formatCurrency(order.total)}</strong></span></div>
     <p>Payment Method: ${order.paymentMethod.toUpperCase()}</p>
   `);
-  return sendEmail(user.email, `Order Confirmation - ${order.orderId}`, html);
+  return sendEmail(user.email, `Order Confirmation - ${order.orderId}`, html, [], {
+    idempotencyKey: hashIdempotencyKey('order_confirmation', user.email, order.orderId),
+    workflow: 'order_confirmation'
+  });
 };
 
 const sendSellerApprovalEmail = async (user, seller, status) => {
@@ -260,7 +811,10 @@ const sendSellerApprovalEmail = async (user, seller, status) => {
     <p>${statusMsg}</p>
     ${status === 'approved' ? `<a href="${config.urls.seller}" class="btn">Go to Seller Dashboard</a>` : ''}
   `);
-  return sendEmail(user.email, 'Seller Account Update', html);
+  return sendEmail(user.email, 'Seller Account Update', html, [], {
+    idempotencyKey: hashIdempotencyKey('seller_update', user.email, seller?._id || seller?.id || '', status),
+    workflow: 'seller_update'
+  });
 };
 
 const sendSubscriptionPurchaseEmail = async (user, subscription, plan) => {
@@ -274,7 +828,10 @@ const sendSubscriptionPurchaseEmail = async (user, subscription, plan) => {
     ${subscription.endDate ? `<div class="info-row"><span class="info-label">End Date</span> <span>${new Date(subscription.endDate).toLocaleDateString()}</span></div>` : ''}
     <a href="${config.urls.seller}/subscription" class="btn">View Subscription</a>
   `);
-  return sendEmail(user.email, `${plan.name} Subscription Activated`, html);
+  return sendEmail(user.email, `${plan.name} Subscription Activated`, html, [], {
+    idempotencyKey: hashIdempotencyKey('subscription_purchase', user.email, plan.name, subscription.startDate),
+    workflow: 'subscription_purchase'
+  });
 };
 
 const sendSubscriptionExpiryEmail = async (user, subscription) => {
@@ -284,7 +841,10 @@ const sendSubscriptionExpiryEmail = async (user, subscription) => {
     <p>Renew now to avoid losing access to your features.</p>
     <a href="${config.urls.seller}/subscription" class="btn">Renew Subscription</a>
   `);
-  return sendEmail(user.email, 'Subscription Expiring Soon', html);
+  return sendEmail(user.email, 'Subscription Expiring Soon', html, [], {
+    idempotencyKey: hashIdempotencyKey('subscription_expiry', user.email, subscription.planName, subscription.endDate),
+    workflow: 'subscription_expiry'
+  });
 };
 
 const sendRefundEmail = async (user, refund) => {
@@ -307,7 +867,10 @@ const sendPasswordResetEmail = async (user, resetUrl, resetToken) => {
     <h3 style="letter-spacing: 2px; background: #eee; padding: 10px; display: inline-block;">${resetToken}</h3>
     <p>If you did not request this, please ignore this email and your password will remain unchanged.</p>
   `);
-  return sendEmail(user.email, `Password Reset Request - ${config.platform.name}`, html);
+  return sendEmail(user.email, `Password Reset Request - ${config.platform.name}`, html, [], {
+    idempotencyKey: hashIdempotencyKey('password_reset', user.email, resetToken),
+    workflow: 'password_reset'
+  });
 };
 
 const sendInvoiceEmail = async (recipient, invoice, pdfBuffer) => {
@@ -331,7 +894,11 @@ const sendInvoiceEmail = async (recipient, invoice, pdfBuffer) => {
       filename: `invoice-${invoice.invoiceNumber}.pdf`,
       content: pdfBuffer,
       contentType: 'application/pdf'
-    }]
+    }],
+    {
+      idempotencyKey: hashIdempotencyKey('subscription_invoice', recipient.email, invoice.invoiceNumber),
+      workflow: 'subscription_invoice'
+    }
   );
 };
 
@@ -343,7 +910,10 @@ const sendAdminOtpEmail = async (email, otp) => {
     <p>This OTP is valid for <strong>5 minutes</strong>. Do not share it with anyone.</p>
     <p>If you did not request this, please ignore this email.</p>
   `);
-  return sendEmail(email, 'Your Admin Registration OTP', html);
+  return sendEmail(email, 'Your Admin Registration OTP', html, [], {
+    idempotencyKey: hashIdempotencyKey('admin_otp', email, otp),
+    workflow: 'admin_registration_otp'
+  });
 };
 
 const sendAdminCredentialsEmail = async (email, username, password, adminUrl) => {
@@ -357,7 +927,10 @@ const sendAdminCredentialsEmail = async (email, username, password, adminUrl) =>
     <div class="info-row"><span class="info-label">Login URL</span> <span>${adminUrl}</span></div>
     <p>For security reasons, please change your password immediately after your first login.</p>
   `);
-  return sendEmail(email, 'Your Admin Panel Account Has Been Created Successfully.', html);
+  return sendEmail(email, 'Your Admin Panel Account Has Been Created Successfully.', html, [], {
+    idempotencyKey: hashIdempotencyKey('admin_credentials', email, username),
+    workflow: 'admin_credentials'
+  });
 };
 
 const sendBackInStockEmail = async (user, product) => {
@@ -414,12 +987,15 @@ const sendOrderInvoiceEmail = async ({
     <p>Thank you for shopping with us!</p>
   `);
 
+  const transport = getEmailTransport();
+  const startedAt = Date.now();
   try {
     const messageId = await sendMail({
       to,
       subject,
       text,
       html,
+      workflow: 'order_invoice',
       attachments: [
         {
           filename: `invoice-${invoiceNumber}.pdf`,
@@ -428,11 +1004,26 @@ const sendOrderInvoiceEmail = async ({
         }
       ]
     });
-    logger.info(`Order invoice email sent to ${to}: ${messageId}`);
-    return { success: true, messageId };
+    logger.info('Order invoice email accepted by provider.', {
+      event: 'email_accepted',
+      provider: transport,
+      to: maskEmail(to),
+      subject,
+      messageId,
+      durationMs: Date.now() - startedAt
+    });
+    return { success: true, status: 'accepted', messageId, provider: transport };
   } catch (error) {
-    logger.error(`Order invoice email failed to ${to}:`, error);
-    return { success: false, error: error.message };
+    const meta = errorMeta(error);
+    logger.error('Order invoice email delivery failed.', {
+      event: 'email_failed',
+      provider: transport,
+      to: maskEmail(to),
+      subject,
+      durationMs: Date.now() - startedAt,
+      error: meta
+    });
+    return { success: false, status: 'failed', error: meta.message, errorCode: meta.code, provider: transport };
   }
 };
 
@@ -465,7 +1056,10 @@ const sendKycApprovalEmail = async (user, seller, approvalDate) => {
     ${sellerUrl ? `<a href="${sellerUrl}" class="btn">Go to Seller Panel</a>` : ''}
     <p>Support: ${supportEmail}</p>
   `);
-  return sendEmail(user.email, 'Congratulations! Your Seller KYC Has Been Approved', html);
+  return sendEmail(user.email, 'Congratulations! Your Seller KYC Has Been Approved', html, [], {
+    idempotencyKey: hashIdempotencyKey('kyc_approval', user.email, seller?._id || seller?.id || '', approvalDate || ''),
+    workflow: 'seller_kyc_approval'
+  });
 };
 
 const sendVideoKycOutcomeEmail = async (user, seller, session, outcome) => {
@@ -514,7 +1108,10 @@ const sendVideoKycOutcomeEmail = async (user, seller, session, outcome) => {
     ${(outcome === 'verified' && sellerUrl) ? `<a href="${sellerUrl}" class="btn">Go to Seller Panel</a>` : ''}
     <p>Support: ${supportEmail}</p>
   `);
-  return sendEmail(to, subject, html);
+  return sendEmail(to, subject, html, [], {
+    idempotencyKey: hashIdempotencyKey('video_kyc', to, session?._id || session?.id || '', outcome),
+    workflow: 'video_kyc_outcome'
+  });
 };
 
 const sendDeliveryManCredentialsEmail = async ({
@@ -650,14 +1247,31 @@ const sendDeliveryManCredentialsEmail = async ({
     `© ${new Date().getFullYear()} ${companySettings?.companyName || config.platform.name}`
   ].join('\n');
 
+  const transport = getEmailTransport();
+  const startedAt = Date.now();
   try {
-    const messageId = await sendMail({ to: email, subject, html, text });
+    const messageId = await sendMail({ to: email, subject, html, text, workflow: isReset ? 'delivery_partner_password_reset' : 'delivery_partner_credentials' });
     // Security: never log plaintext password or credentials
-    logger.info(`Delivery man credentials email sent to ${email}: ${messageId}`);
-    return { success: true, messageId };
+    logger.info('Delivery man credentials email accepted by provider.', {
+      event: 'email_accepted',
+      provider: transport,
+      to: maskEmail(email),
+      subject,
+      messageId,
+      durationMs: Date.now() - startedAt
+    });
+    return { success: true, status: 'accepted', messageId, provider: transport };
   } catch (error) {
-    logger.error(`Delivery man credentials email failed to ${email}: ${error.message}`);
-    return { success: false, error: error.message };
+    const meta = errorMeta(error);
+    logger.error('Delivery man credentials email delivery failed.', {
+      event: 'email_failed',
+      provider: transport,
+      to: maskEmail(email),
+      subject,
+      durationMs: Date.now() - startedAt,
+      error: meta
+    });
+    return { success: false, status: 'failed', error: meta.message, errorCode: meta.code, provider: transport };
   }
 };
 
@@ -671,16 +1285,29 @@ const sendDeliveryOtpEmail = async (user, otp, orderLabel) => {
     <p><strong>Note:</strong> The OTP shown in your app is the authoritative one. If the email and app OTP differ, use the one from the app.</p>
     <p>Do not share this OTP with anyone else.</p>
   `);
-  return sendEmail(user.email, `Delivery OTP for order ${orderLabel}`, html);
+  return sendEmail(user.email, `Delivery OTP for order ${orderLabel}`, html, [], {
+    idempotencyKey: hashIdempotencyKey('delivery_otp', user.email, orderLabel, otp),
+    workflow: 'delivery_otp'
+  });
 };
 
 module.exports = {
   sendEmail,
   getEmailTransport,
+  getEmailStatus,
+  verifyEmailTransport,
+  isTransportConfigured,
   parseSender,
+  sendViaGmailApi,
   sendViaBrevoApi,
   sendViaResendApi,
   sendViaSendGridApi,
+  normalizeRecipients,
+  hashIdempotencyKey,
+  retrieveResendEmailStatus,
+  syncResendDeliveryStatus,
+  applyResendWebhookEvent,
+  resendStatusFromEvent,
   sendWelcomeEmail, sendOrderConfirmationEmail,
   sendVideoKycOutcomeEmail,
   sendSellerApprovalEmail, sendSubscriptionPurchaseEmail,
@@ -698,6 +1325,9 @@ module.exports = {
     <p>This OTP is valid for <strong>5 minutes</strong>. Do not share it with anyone.</p>
     <p>If you did not request this, please ignore this email.</p>
   `);
-    return sendEmail(email, 'Your Password Reset OTP', html);
+    return sendEmail(email, 'Your Password Reset OTP', html, [], {
+      idempotencyKey: hashIdempotencyKey('password_reset_otp', email, otp),
+      workflow: 'password_reset_otp'
+    });
   }
 };
