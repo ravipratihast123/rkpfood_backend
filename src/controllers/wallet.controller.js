@@ -43,7 +43,7 @@ const getRechargeStatus = catchAsync(async (req, res) => {
     try {
       const payments = await razorpay.orders.fetchPayments(req.params.orderId);
       const items = payments?.items || [];
-      const paid = items.find((p) => p.status === 'captured' || p.status === 'authorized');
+      const paid = items.find((p) => p.status === 'captured');
       if (paid) {
         await walletService.processWalletRechargeFromWebhook(req.params.orderId, paid.id, paid);
         recharge = await WalletRecharge.findOne({ razorpayOrderId: req.params.orderId }).lean();

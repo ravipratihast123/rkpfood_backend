@@ -248,11 +248,24 @@ const activateSubscription = async (subscriptionId, paymentDetails, options = {}
     const desc = err?.error?.description || err?.message || 'Unable to verify payment with Razorpay';
     throw ApiError.badRequest(`Payment gateway verification error: ${desc}`, [], 'PAYMENT_GATEWAY_ERROR');
   }
+  if (String(rzpPayment.order_id || '') !== String(razorpayOrderId)) {
+    throw ApiError.badRequest('Razorpay order ID mismatch', [], 'ORDER_MISMATCH');
+  }
   if (Number(rzpPayment.amount) !== Number(subscription.amount)) {
     throw ApiError.badRequest('Payment amount mismatch', [], 'AMOUNT_MISMATCH');
   }
-  if (!['captured', 'authorized'].includes(rzpPayment.status)) {
-    throw ApiError.badRequest(`Payment is not completed (status: ${rzpPayment.status})`, [], 'PAYMENT_NOT_CAPTURED');
+  if (String(rzpPayment.currency || 'INR').toUpperCase() !== String(subscription.currency || 'INR').toUpperCase()) {
+    throw ApiError.badRequest('Payment currency mismatch', [], 'CURRENCY_MISMATCH');
+  }
+  if (rzpPayment.status === 'authorized') {
+    try {
+      rzpPayment = await razorpay.payments.capture(razorpayPaymentId, Number(subscription.amount), subscription.currency || 'INR');
+    } catch (captureErr) {
+      logger.warn(`Razorpay subscription capture failed for ${razorpayPaymentId}: ${captureErr?.error?.description || captureErr.message}`);
+    }
+  }
+  if (rzpPayment.status !== 'captured') {
+    throw ApiError.badRequest(`Payment is not captured (status: ${rzpPayment.status})`, [], 'PAYMENT_NOT_CAPTURED');
   }
 
   const now = new Date();

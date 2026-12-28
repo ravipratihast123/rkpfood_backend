@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { razorpay } = require('../config/razorpay');
 const config = require('../config');
-const { Payment, Order, Refund, SubscriptionPayment, SellerSubscription, Seller } = require('../models');
+const { Payment, Order, Refund, SubscriptionPayment, SellerSubscription, Seller, SubOrder, Commission, Transaction } = require('../models');
 const ApiError = require('../utils/apiError');
 const { getPagination } = require('../utils/pagination');
 const { calculatePagination } = require('../utils/helpers');
@@ -179,19 +179,147 @@ const fetchAndValidateRazorpayPayment = async (razorpayOrderId, razorpayPaymentI
     throw wrapRazorpayError(err, 'Unable to verify payment with Razorpay');
   }
 
-  if (rzpPayment.order_id && rzpPayment.order_id !== razorpayOrderId) {
+  if (!rzpPayment) {
+    throw ApiError.badRequest('Payment not found at Razorpay', [], 'PAYMENT_NOT_FOUND');
+  }
+  if (!rzpPayment.order_id || String(rzpPayment.order_id) !== String(razorpayOrderId)) {
     throw ApiError.badRequest('Payment order ID mismatch', [], 'ORDER_MISMATCH');
   }
   if (Number(rzpPayment.amount) !== Number(expectedAmount)) {
     throw ApiError.badRequest('Payment amount mismatch', [], 'AMOUNT_MISMATCH');
   }
-  if (expectedCurrency && String(rzpPayment.currency).toUpperCase() !== String(expectedCurrency).toUpperCase()) {
+  if (expectedCurrency && String(rzpPayment.currency || '').toUpperCase() !== String(expectedCurrency).toUpperCase()) {
     throw ApiError.badRequest('Payment currency mismatch', [], 'CURRENCY_MISMATCH');
   }
-  if (!['captured', 'authorized'].includes(rzpPayment.status)) {
-    throw ApiError.badRequest(`Payment is not completed (status: ${rzpPayment.status})`, [], 'PAYMENT_NOT_CAPTURED');
+
+  // Razorpay may return 'authorized' before settlement. Capture it first, then
+  // accept only 'captured' as final payment confirmation.
+  if (rzpPayment.status === 'authorized') {
+    try {
+      rzpPayment = await razorpay.payments.capture(razorpayPaymentId, Number(expectedAmount), expectedCurrency);
+    } catch (captureErr) {
+      logger.warn(`Razorpay capture failed for ${razorpayPaymentId}: ${captureErr?.error?.description || captureErr.message}`);
+    }
+  }
+  if (rzpPayment.status !== 'captured') {
+    throw ApiError.badRequest(`Payment is not captured (status: ${rzpPayment.status})`, [], 'PAYMENT_NOT_CAPTURED');
   }
   return rzpPayment;
+};
+
+const updateSubOrdersPaymentStatus = async (orderId, paymentStatus, options = {}) => {
+  const { confirmPending = false, note = 'Payment status updated' } = options;
+  if (confirmPending) {
+    await SubOrder.updateMany(
+      { parentOrder: orderId, status: 'pending' },
+      {
+        $set: { paymentStatus, status: 'confirmed' },
+        $push: { statusHistory: { status: 'confirmed', timestamp: new Date(), note } }
+      }
+    );
+    await SubOrder.updateMany(
+      { parentOrder: orderId, status: { $ne: 'pending' } },
+      { $set: { paymentStatus } }
+    );
+  } else {
+    await SubOrder.updateMany({ parentOrder: orderId }, { $set: { paymentStatus } });
+  }
+};
+
+const recordVerifiedOrderLedger = async (orderDoc, payment, source = 'razorpay', onlySubOrderIds = null) => {
+  if (!orderDoc) return;
+  try {
+    const filter = { parentOrder: orderDoc._id };
+    if (Array.isArray(onlySubOrderIds) && onlySubOrderIds.length) {
+      filter._id = { $in: onlySubOrderIds };
+    }
+    const subOrders = await SubOrder.find(filter).lean();
+    for (const sub of subOrders) {
+      const commission = sub.commission || {};
+      const percentage = commission.type === 'percentage' ? Number(commission.rate || 0) : 0;
+      const amount = Math.max(0, Math.round(Number(commission.amount || 0)));
+      if (amount > 0 || percentage > 0) {
+        await Commission.findOneAndUpdate(
+          { subOrder: sub._id },
+          {
+            $setOnInsert: {
+              order: orderDoc._id,
+              subOrder: sub._id,
+              seller: sub.seller,
+              orderAmount: Number(sub.total || 0),
+              percentage: Math.min(100, Math.max(0, percentage)),
+              amount,
+              status: 'pending',
+              note: `Created after verified ${source} payment`
+            }
+          },
+          { upsert: true }
+        ).catch((err) => {
+          if (!err || err.code !== 11000) logger.warn(`Commission ledger write skipped for ${sub._id}: ${err.message}`);
+        });
+      }
+
+      const idempotencyKey = `order_payment:${orderDoc._id}:${sub._id}`;
+      await Transaction.findOneAndUpdate(
+        { type: 'order_payment', entity: 'SubOrder', entityId: sub._id, status: 'success' },
+        {
+          $setOnInsert: {
+            type: 'order_payment',
+            entity: 'SubOrder',
+            entityId: sub._id,
+            amount: Number(sub.total || 0),
+            currency: orderDoc.currency || 'INR',
+            status: 'success',
+            direction: 'credit',
+            razorpayPaymentId: payment?.razorpayPaymentId || null,
+            user: orderDoc.user,
+            seller: sub.seller,
+            description: `Verified ${source} payment for order ${orderDoc.orderId || orderDoc._id}`,
+            metadata: {
+              idempotencyKey,
+              orderId: String(orderDoc._id),
+              paymentId: payment?._id ? String(payment._id) : null,
+              source
+            }
+          }
+        },
+        { upsert: true }
+      ).catch((err) => {
+        if (!err || err.code !== 11000) logger.warn(`Transaction ledger write skipped for ${sub._id}: ${err.message}`);
+      });
+    }
+  } catch (err) {
+    logger.warn(`Verified order ledger write skipped: ${err.message}`);
+  }
+};
+
+const confirmPaidOrder = async (order, payment, note = 'Payment verified and confirmed') => {
+  const wasPaid = order.paymentStatus === 'paid';
+  if (!wasPaid) {
+    order.paymentStatus = 'paid';
+    order.paymentId = payment._id;
+    if (order.status === 'pending') {
+      order.status = 'confirmed';
+      order.statusHistory = order.statusHistory || [];
+      order.statusHistory.push({ status: 'confirmed', timestamp: new Date(), note });
+    }
+    await order.save();
+    await updateSubOrdersPaymentStatus(order._id, 'paid', { confirmPending: true, note });
+
+    const scratchCashbackService = require('./scratchCashback.service');
+    await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
+
+    try {
+      require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
+        orderId: String(order._id),
+        displayOrderId: order.orderId,
+        title: 'Payment successful',
+        body: `Payment for order ${order.orderId} was successful.`
+      }).catch(() => {});
+    } catch (_) {}
+  }
+  await recordVerifiedOrderLedger(order, payment, payment?.method === 'cod' ? 'cod' : 'razorpay');
+  return { order, payment, alreadyPaid: wasPaid };
 };
 
 const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
@@ -201,13 +329,20 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
     verifyRazorpayPayment(razorpayOrderId, razorpayPaymentId, razorpaySignature);
   }
 
+  if (!orderId) throw ApiError.badRequest('Order reference is required', [], 'ORDER_REQUIRED');
   const order = await Order.findById(orderId);
   if (!order) throw ApiError.notFound('Order not found');
+  if (order.paymentMethod !== 'razorpay') {
+    throw ApiError.badRequest('Order is not a Razorpay order', [], 'INVALID_PAYMENT_METHOD');
+  }
 
   if (order.paymentStatus === 'paid') {
     const existingPayment = order.paymentId
       ? await Payment.findById(order.paymentId)
       : await Payment.findOne({ razorpayOrderId });
+    if (existingPayment) {
+      await recordVerifiedOrderLedger(order, existingPayment, 'razorpay');
+    }
     return { order, payment: existingPayment };
   }
 
@@ -221,6 +356,19 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
     throw ApiError.conflict('Duplicate Razorpay payment ID detected', 'DUPLICATE_PAYMENT');
   }
 
+  let payment = await Payment.findOne({ razorpayOrderId });
+  if (payment) {
+    if (payment.orderId && String(payment.orderId) !== String(order._id)) {
+      throw ApiError.conflict('Payment record belongs to a different order', 'ORDER_MISMATCH');
+    }
+    if (Number(payment.amount) !== Number(order.total)) {
+      throw ApiError.conflict('Payment record amount does not match order total', 'AMOUNT_MISMATCH');
+    }
+    if (payment.user && String(payment.user) !== String(order.user)) {
+      throw ApiError.conflict('Payment record belongs to a different user', 'USER_MISMATCH');
+    }
+  }
+
   const rzpPayment = await fetchAndValidateRazorpayPayment(
     razorpayOrderId,
     razorpayPaymentId,
@@ -228,8 +376,10 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
     'INR'
   );
 
-  let payment = await Payment.findOne({ razorpayOrderId });
   if (payment) {
+    if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId && payment.status === 'success') {
+      throw ApiError.conflict('A different payment is already recorded for this order', 'DUPLICATE_PAYMENT');
+    }
     payment.orderId = order._id;
     payment.razorpayPaymentId = razorpayPaymentId;
     if (razorpaySignature) payment.razorpaySignature = razorpaySignature;
@@ -238,6 +388,10 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
     payment.metadata = {
       ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
       paidAt: payment.metadata?.paidAt || new Date(),
+      capturedAt: new Date(),
+      internalOrderId: String(order._id),
+      orderNumber: order.orderId,
+      failureReason: null,
       gatewayResponse: rzpPayment
     };
     payment.markModified('metadata');
@@ -255,34 +409,16 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
       status: 'success',
       metadata: {
         paidAt: new Date(),
+        capturedAt: new Date(),
+        internalOrderId: String(order._id),
+        orderNumber: order.orderId,
         gatewayResponse: rzpPayment
       }
     });
   }
 
-  order.paymentStatus = 'paid';
-  order.paymentId = payment._id;
-  order.status = 'confirmed';
-  order.statusHistory.push({
-    status: 'confirmed',
-    timestamp: new Date(),
-    note: 'Payment verified and confirmed'
-  });
-  await order.save();
-
-  const scratchCashbackService = require('./scratchCashback.service');
-  await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
-
-  try {
-    require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
-      orderId: String(order._id),
-      displayOrderId: order.orderId,
-      title: 'Payment successful',
-      body: `Payment for order ${order.orderId} was successful.`
-    }).catch(() => {});
-  } catch (_) {}
-
-  return { order, payment };
+  const result = await confirmPaidOrder(order, payment, 'Payment verified and confirmed');
+  return { order: result.order, payment: result.payment };
 };
 
 const processOrderPaymentFromWebhook = async (razorpayOrderId, razorpayPaymentId, paymentEntity = null) => {
@@ -293,26 +429,10 @@ const processOrderPaymentFromWebhook = async (razorpayOrderId, razorpayPaymentId
     if (payment.orderId) {
       const order = await Order.findById(payment.orderId);
       if (order && order.paymentStatus !== 'paid') {
-        order.paymentStatus = 'paid';
-        order.paymentId = payment._id;
-        order.status = 'confirmed';
-        order.statusHistory.push({
-          status: 'confirmed',
-          timestamp: new Date(),
-          note: 'Order payment reconciled via webhook'
-        });
-        await order.save();
-        const scratchCashbackService = require('./scratchCashback.service');
-        await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
-        try {
-          require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
-            orderId: String(order._id),
-            displayOrderId: order.orderId,
-            title: 'Payment successful',
-            body: `Payment for order ${order.orderId} was successful.`
-          }).catch(() => {});
-        } catch (_) {}
+        const result = await confirmPaidOrder(order, payment, 'Order payment reconciled via webhook');
+        return result;
       }
+      if (order) await recordVerifiedOrderLedger(order, payment, 'razorpay');
       return { order, payment };
     }
     return { order: null, payment };
@@ -338,22 +458,114 @@ const processOrderPaymentFromWebhook = async (razorpayOrderId, razorpayPaymentId
   payment.metadata = {
     ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
     paidAt: new Date(),
-    gatewayResponse: paymentEntity || rzpPayment
+    capturedAt: new Date(),
+    gatewayResponse: rzpPayment
   };
   payment.markModified('metadata');
   await payment.save();
   return { order: null, payment };
 };
 
+const verifyPaymentCapture = async ({ razorpayOrderId, razorpayPaymentId, razorpaySignature }) => {
+  verifyRazorpayPayment(razorpayOrderId, razorpayPaymentId, razorpaySignature);
+
+  const payment = await Payment.findOne({ razorpayOrderId });
+  if (!payment) throw ApiError.notFound('Payment record not found');
+  if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId && payment.status === 'success') {
+    throw ApiError.conflict('A different payment is already recorded for this order', 'DUPLICATE_PAYMENT');
+  }
+
+  if (payment.orderId) {
+    const result = await processOrderPayment(payment.orderId, {
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature
+    });
+    return { verified: true, status: 'success', ...result };
+  }
+
+  const rzpPayment = await fetchAndValidateRazorpayPayment(
+    razorpayOrderId,
+    razorpayPaymentId,
+    payment.amount,
+    payment.currency || 'INR'
+  );
+
+  payment.razorpayPaymentId = razorpayPaymentId;
+  payment.razorpaySignature = razorpaySignature;
+  payment.status = 'success';
+  payment.metadata = {
+    ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
+    paidAt: payment.metadata?.paidAt || new Date(),
+    capturedAt: new Date(),
+    gatewayResponse: rzpPayment
+  };
+  payment.markModified('metadata');
+  await payment.save();
+  return { verified: true, status: 'success', payment };
+};
+
+const mapRefundStatus = (status) => {
+  const value = String(status || '').toLowerCase();
+  if (value === 'processed') return 'completed';
+  if (value === 'failed') return 'failed';
+  if (value === 'pending' || value === 'processing' || value === 'created') return 'processing';
+  return 'pending';
+};
+
+const updateOrderRefundState = async (payment, refundAmount) => {
+  const cumulative = Math.min(Number(payment.amount || 0), Number(payment.refundAmount || 0));
+  const isFull = cumulative >= Number(payment.amount || 0);
+  const nextPaymentStatus = isFull ? 'refunded' : 'partial_refund';
+
+  payment.status = nextPaymentStatus;
+  await payment.save();
+
+  const updatedOrder = await Order.findByIdAndUpdate(
+    payment.order || payment.orderId,
+    {
+      paymentStatus: nextPaymentStatus,
+      ...(isFull ? { status: 'refunded' } : {})
+    },
+    { new: true }
+  );
+  if (payment.order || payment.orderId) {
+    await SubOrder.updateMany(
+      { parentOrder: payment.order || payment.orderId },
+      { $set: { paymentStatus: nextPaymentStatus } }
+    );
+  }
+  if (updatedOrder && isFull) {
+    const scratchCashbackService = require('./scratchCashback.service');
+    await scratchCashbackService
+      .onOrderCancelledOrReturned(updatedOrder, 'Order refunded')
+      .catch(() => {});
+  }
+  return updatedOrder;
+};
+
 const processRefund = async (paymentId, amount, reason) => {
   const payment = await Payment.findById(paymentId);
   if (!payment) throw ApiError.notFound('Payment not found');
 
-  if (payment.status !== 'success') {
+  if (!['success', 'partial_refund'].includes(payment.status)) {
     throw ApiError.badRequest('Can only refund successful payments');
   }
+  if (!payment.razorpayPaymentId) {
+    throw ApiError.badRequest('Payment has no Razorpay payment ID');
+  }
+  if (!payment.order && !payment.orderId) {
+    throw ApiError.badRequest('Refund is only supported for order payments');
+  }
 
-  const refundAmount = amount || payment.amount;
+  const refundAmount = Number(amount || payment.amount);
+  if (!Number.isFinite(refundAmount) || refundAmount <= 0 || !Number.isInteger(refundAmount)) {
+    throw ApiError.badRequest('Invalid refund amount');
+  }
+  const alreadyRefunded = Number(payment.refundAmount || 0);
+  if (refundAmount > Number(payment.amount) - alreadyRefunded) {
+    throw ApiError.badRequest('Refund amount exceeds the remaining refundable amount');
+  }
 
   let rzpRefund;
   try {
@@ -366,49 +578,101 @@ const processRefund = async (paymentId, amount, reason) => {
     throw ApiError.internal('Refund processing failed');
   }
 
+  const mappedStatus = mapRefundStatus(rzpRefund.status);
   const refund = await Refund.create({
-    order: payment.order,
+    order: payment.order || payment.orderId,
     payment: payment._id,
     user: payment.user,
     amount: refundAmount,
     reason: reason || 'Customer requested refund',
     razorpayRefundId: rzpRefund.id,
-    status: 'processed'
+    razorpayPaymentId: payment.razorpayPaymentId,
+    status: mappedStatus,
+    processedAt: mappedStatus === 'completed' ? new Date() : null,
+    failureReason: mappedStatus === 'failed' ? (rzpRefund.error_description || 'Refund failed at Razorpay') : null,
+    metadata: { gatewayResponse: rzpRefund }
   });
 
-  payment.status = refundAmount === payment.amount ? 'refunded' : 'partial_refund';
-  await payment.save();
-
-  // Update order
-  const updatedOrder = await Order.findByIdAndUpdate(
-    payment.order || payment.orderId,
-    {
-      paymentStatus: refundAmount === payment.amount ? 'refunded' : 'partial_refund',
-      ...(refundAmount === payment.amount ? { status: 'refunded' } : {})
-    },
-    { new: true }
-  );
-  if (updatedOrder) {
-    const scratchCashbackService = require('./scratchCashback.service');
-    await scratchCashbackService
-      .onOrderCancelledOrReturned(updatedOrder, reason || 'Order refunded')
-      .catch(() => {});
+  if (mappedStatus === 'completed') {
+    payment.refundAmount = alreadyRefunded + refundAmount;
+    payment.refundId = rzpRefund.id;
+    const updatedOrder = await updateOrderRefundState(payment, refundAmount);
+    try {
+      const notificationService = require('./notification.service');
+      const refundOrderId = updatedOrder?._id || payment.order || payment.orderId;
+      const refundUserId = updatedOrder?.user || payment.user;
+      if (refundUserId) {
+        notificationService.sendOrderNotification(String(refundUserId), 'refund_processed', {
+          orderId: String(refundOrderId || ''),
+          displayOrderId: updatedOrder?.orderId || '',
+          title: 'Refund processed',
+          body: `Refund of ₹${(Number(refundAmount || 0) / 100).toFixed(2)} for order ${updatedOrder?.orderId || refundOrderId || ''} was processed.`
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  } else if (mappedStatus === 'failed') {
+    throw ApiError.badRequest('Refund failed at Razorpay');
   }
 
-  try {
-    const notificationService = require('./notification.service');
-    const refundOrderId = updatedOrder?._id || payment.order || payment.orderId;
-    const refundUserId = updatedOrder?.user || payment.user;
-    if (refundUserId) {
-      notificationService.sendOrderNotification(String(refundUserId), 'refund_processed', {
-        orderId: String(refundOrderId || ''),
-        displayOrderId: updatedOrder?.orderId || '',
-        title: 'Refund processed',
-        body: `Refund of ₹${(Number(refundAmount || 0) / 100).toFixed(2)} for order ${updatedOrder?.orderId || refundOrderId || ''} was processed.`
-      }).catch(() => {});
-    }
-  } catch (_) {}
+  return refund;
+};
 
+const applyRefundWebhook = async (refundEntity, event) => {
+  if (!refundEntity || !refundEntity.id) return null;
+  const status = mapRefundStatus(event === 'refund.failed' ? 'failed' : refundEntity.status);
+
+  let refund = await Refund.findOne({ razorpayRefundId: refundEntity.id });
+  if (!refund) {
+    const payment = await Payment.findOne({ razorpayPaymentId: refundEntity.payment_id });
+    if (!payment || !(payment.order || payment.orderId)) {
+      logger.warn(`Refund webhook ignored: no matching payment/order for ${refundEntity.id}`);
+      return null;
+    }
+    refund = await Refund.create({
+      order: payment.order || payment.orderId,
+      payment: payment._id,
+      user: payment.user,
+      amount: Number(refundEntity.amount || 0),
+      reason: 'Razorpay refund',
+      razorpayRefundId: refundEntity.id,
+      razorpayPaymentId: refundEntity.payment_id,
+      status,
+      processedAt: status === 'completed' ? (refundEntity.created_at ? new Date(refundEntity.created_at * 1000) : new Date()) : null,
+      failureReason: status === 'failed' ? (refundEntity.error_description || 'Refund failed at Razorpay') : null,
+      metadata: { gatewayResponse: refundEntity }
+    });
+  } else if (refund.status !== status) {
+    refund.status = status;
+    if (status === 'completed') refund.processedAt = new Date();
+    if (status === 'failed') refund.failureReason = refundEntity.error_description || 'Refund failed at Razorpay';
+    refund.metadata = { ...(refund.metadata || {}), gatewayResponse: refundEntity };
+    await refund.save();
+  }
+
+  if (status === 'completed') {
+    const payment = await Payment.findById(refund.payment);
+    if (!payment) return refund;
+    const completedRefunds = await Refund.find({ payment: payment._id, status: 'completed' }).lean();
+    const totalRefunded = completedRefunds.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    const capped = Math.min(Number(payment.amount || 0), totalRefunded);
+    if (capped !== Number(payment.refundAmount || 0) || payment.status !== (capped >= Number(payment.amount || 0) ? 'refunded' : 'partial_refund')) {
+      payment.refundAmount = capped;
+      payment.refundId = refund.razorpayRefundId || payment.refundId;
+      const updatedOrder = await updateOrderRefundState(payment, capped);
+      try {
+        const notificationService = require('./notification.service');
+        const refundUserId = updatedOrder?.user || payment.user;
+        if (refundUserId) {
+          notificationService.sendOrderNotification(String(refundUserId), 'refund_processed', {
+            orderId: String(updatedOrder?._id || payment.order || payment.orderId || ''),
+            displayOrderId: updatedOrder?.orderId || '',
+            title: 'Refund processed',
+            body: `Refund of ₹${(Number(refund.amount || 0) / 100).toFixed(2)} for order ${updatedOrder?.orderId || ''} was processed.`
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+  }
   return refund;
 };
 
@@ -437,12 +701,18 @@ const getPaymentsByUser = async (userId, query = {}) => {
 };
 
 const verifyWebhookSignature = (body, signature) => {
+  const secret = config.razorpay.webhookSecret;
+  if (!secret || !signature || typeof signature !== 'string') return false;
+  const payload = Buffer.isBuffer(body)
+    ? body
+    : (typeof body === 'string' ? Buffer.from(body, 'utf8') : Buffer.from(JSON.stringify(body || {}), 'utf8'));
   const expectedSignature = crypto
-    .createHmac('sha256', config.razorpay.webhookSecret)
-    .update(JSON.stringify(body))
+    .createHmac('sha256', secret)
+    .update(payload)
     .digest('hex');
-
-  return expectedSignature === signature;
+  const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+  const sigBuf = Buffer.from(signature.trim(), 'utf8');
+  return expectedBuf.length === sigBuf.length && crypto.timingSafeEqual(expectedBuf, sigBuf);
 };
 
 const escapeHtml = (str) => String(str || '')
@@ -702,7 +972,7 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
       try {
         const orderPayments = await razorpay.orders.fetchPayments(razorpayOrderId);
         const items = orderPayments?.items || [];
-        const captured = items.find((p) => p.status === 'captured' || p.status === 'authorized');
+        const captured = items.find((p) => p.status === 'captured');
         if (captured) {
           const subscriptionService = require('./subscription.service');
           await subscriptionService.activateSubscriptionFromWebhook(razorpayOrderId, captured.id, captured);
@@ -768,7 +1038,7 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
     try {
       const orderPayments = await razorpay.orders.fetchPayments(razorpayOrderId);
       const items = orderPayments?.items || [];
-      const captured = items.find((p) => p.status === 'captured' || p.status === 'authorized');
+      const captured = items.find((p) => p.status === 'captured');
       if (captured) {
         await processOrderPaymentFromWebhook(razorpayOrderId, captured.id, captured);
       } else {
@@ -781,6 +1051,16 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
           };
           payment.markModified('metadata');
           await payment.save();
+          if (payment.orderId) {
+            await Order.updateOne(
+              { _id: payment.orderId, paymentStatus: { $nin: ['paid', 'refunded', 'partial_refund'] } },
+              { $set: { paymentStatus: 'failed' } }
+            );
+            await SubOrder.updateMany(
+              { parentOrder: payment.orderId, paymentStatus: { $nin: ['paid', 'refunded', 'partial_refund'] } },
+              { $set: { paymentStatus: 'failed' } }
+            );
+          }
           try {
             const notificationService = require('./notification.service');
             const failedOrderRef = payment.orderId ? String(payment.orderId) : razorpayOrderId;
@@ -832,6 +1112,9 @@ module.exports = {
   verifyRazorpayPayment,
   processOrderPayment,
   processOrderPaymentFromWebhook,
+  verifyPaymentCapture,
+  recordVerifiedOrderLedger,
+  applyRefundWebhook,
   signCheckoutSession,
   verifyCheckoutSession,
   buildCheckoutUrl,

@@ -114,7 +114,13 @@ const getSellerDashboard = async (sellerId) => {
   ]);
 
   const revenueAgg = await SubOrder.aggregate([
-    { $match: { seller: require('mongoose').Types.ObjectId.createFromHexString(sellerId.toString()), status: 'delivered' } },
+    {
+      $match: {
+        seller: require('mongoose').Types.ObjectId.createFromHexString(sellerId.toString()),
+        status: 'delivered',
+        $or: [{ paymentStatus: 'paid' }, { codPaymentStatus: 'paid' }]
+      }
+    },
     { $group: { _id: null, totalRevenue: { $sum: '$subtotal' } } }
   ]);
 
@@ -149,7 +155,13 @@ const getSellerAnalytics = async (sellerId, dateRange = {}) => {
   }
 
   const revenueChart = await SubOrder.aggregate([
-    { $match: { ...match, status: 'delivered' } },
+    {
+      $match: {
+        ...match,
+        status: 'delivered',
+        $or: [{ paymentStatus: 'paid' }, { codPaymentStatus: 'paid' }]
+      }
+    },
     { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, revenue: { $sum: '$subtotal' }, orders: { $sum: 1 } } },
     { $sort: { _id: 1 } }
   ]);

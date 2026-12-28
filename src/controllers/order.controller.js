@@ -6,7 +6,8 @@ const ApiResponse = require('../utils/apiResponse');
 const orderService = require('../services/order.service');
 const paymentService = require('../services/payment.service');
 const invoiceService = require('../services/invoice.service');
-const { Seller } = require('../models');
+const { Seller, Order } = require('../models');
+const ApiError = require('../utils/apiError');
 const { emitToUser, emitToAdmins } = require('../sockets');
 
 const resolveActorSellerId = async (req) => {
@@ -69,6 +70,11 @@ const createOrder = catchAsync(async (req, res) => {
 
 const verifyPayment = catchAsync(async (req, res) => {
   const { razorpayOrderId, razorpayPaymentId, razorpaySignature, orderId } = req.body;
+  const order = await Order.findById(orderId).select('user').lean();
+  if (!order) throw ApiError.notFound('Order not found');
+  if (String(order.user) !== String(req.user._id)) {
+    throw ApiError.forbidden('You do not have permission to verify this order payment');
+  }
   const result = await paymentService.processOrderPayment(orderId, { razorpayOrderId, razorpayPaymentId, razorpaySignature });
 
   emitToUser(req.user._id.toString(), 'order_confirmed', { orderId: result.order.orderId });

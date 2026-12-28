@@ -24,11 +24,12 @@ const createPaymentOrder = catchAsync(async (req, res) => {
 
 const verifyPayment = catchAsync(async (req, res) => {
   const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
-  const isValid = paymentService.verifyRazorpayPayment(razorpayOrderId, razorpayPaymentId, razorpaySignature);
-  if (!isValid) {
-    return ApiResponse.error(res, 'Payment verification failed', 400, 'PAYMENT_VERIFICATION_FAILED');
-  }
-  ApiResponse.success(res, 'Payment verified', { verified: true });
+  const result = await paymentService.verifyPaymentCapture({
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature
+  });
+  ApiResponse.success(res, 'Payment verified', result);
 });
 
 const getCheckoutPage = catchAsync(async (req, res) => {

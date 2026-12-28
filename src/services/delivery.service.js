@@ -838,6 +838,15 @@ const markCodPaymentSuccess = async (qrId, paymentId, raw = {}) => {
     if (unpaid === 0) {
       await Order.updateOne({ _id: sub.parentOrder }, { $set: { paymentStatus: 'paid' } });
     }
+    try {
+      const parentOrder = await Order.findById(sub.parentOrder);
+      if (parentOrder) {
+        const paymentService = require('./payment.service');
+        await paymentService.recordVerifiedOrderLedger(parentOrder, null, 'cod', [sub._id]);
+      }
+    } catch (ledgerErr) {
+      logger.warn(`COD verified ledger write skipped for ${sub._id}: ${ledgerErr.message}`);
+    }
   }
 
   await sub.populate('parentOrder', 'orderId paymentMethod paymentStatus total subtotal shippingCost tax discount subOrders');

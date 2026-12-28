@@ -612,7 +612,9 @@ const verifyRecharge = async (userId, { razorpayOrderId, razorpayPaymentId, razo
   // Signature verification
   const body = `${razorpayOrderId}|${razorpayPaymentId}`;
   const expected = crypto.createHmac('sha256', config.razorpay.keySecret).update(body).digest('hex');
-  if (expected !== razorpaySignature) {
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const sigBuf = Buffer.from(String(razorpaySignature || '').trim(), 'utf8');
+  if (expectedBuf.length !== sigBuf.length || !crypto.timingSafeEqual(expectedBuf, sigBuf)) {
     throw ApiError.badRequest('Invalid payment signature', [], 'INVALID_SIGNATURE');
   }
 
@@ -635,16 +637,16 @@ const verifyRecharge = async (userId, { razorpayOrderId, razorpayPaymentId, razo
       logger.error('Razorpay capture failed', err);
     }
   }
-  if (!payment || (payment.status !== 'captured' && payment.status !== 'authorized')) {
+  if (!payment || payment.status !== 'captured') {
     throw ApiError.badRequest('Payment not captured');
   }
   if (Number(payment.amount) !== existingRecharge.amountPaise) {
     throw ApiError.badRequest('Payment amount mismatch');
   }
-  if (payment.currency !== 'INR') {
+  if (String(payment.currency || '').toUpperCase() !== 'INR') {
     throw ApiError.badRequest('Payment currency mismatch');
   }
-  if (payment.order_id !== razorpayOrderId) {
+  if (!payment.order_id || String(payment.order_id) !== String(razorpayOrderId)) {
     throw ApiError.badRequest('Payment order mismatch');
   }
 
@@ -674,24 +676,42 @@ const processWalletRechargeFromWebhook = async (razorpayOrderId, razorpayPayment
   if (!recharge) return { processed: false, reason: 'no_recharge_record' };
   if (recharge.status === 'verified') return { processed: false, reason: 'already_verified' };
 
-  if (paymentEntity) {
-    if (paymentEntity.status !== 'captured' && paymentEntity.status !== 'authorized') {
-      return { processed: false, reason: 'not_captured' };
+  let verifiedPayment = paymentEntity;
+  const liveMode = String(config.razorpay.keyId || '').startsWith('rzp_live_');
+  if (liveMode && razorpayPaymentId) {
+    try {
+      verifiedPayment = await razorpay.payments.fetch(razorpayPaymentId);
+    } catch (err) {
+      logger.error('Wallet webhook payment fetch failed', err);
+      return { processed: false, reason: 'payment_fetch_failed' };
     }
-    if (Number(paymentEntity.amount) !== recharge.amountPaise) {
-      return { processed: false, reason: 'amount_mismatch' };
-    }
-    if (paymentEntity.currency !== 'INR') return { processed: false, reason: 'currency_mismatch' };
-    if (paymentEntity.order_id && paymentEntity.order_id !== razorpayOrderId) {
-      return { processed: false, reason: 'order_mismatch' };
-    }
-    if (paymentEntity.status === 'authorized') {
+  }
+  if (verifiedPayment) {
+    if (verifiedPayment.status === 'authorized') {
       try {
-        await razorpay.payments.capture(paymentEntity.id, recharge.amountPaise, 'INR');
+        verifiedPayment = await razorpay.payments.capture(
+          razorpayPaymentId || verifiedPayment.id,
+          recharge.amountPaise,
+          'INR'
+        );
       } catch (err) {
         logger.error('Webhook capture failed', err);
       }
     }
+    if (verifiedPayment.status !== 'captured') {
+      return { processed: false, reason: 'not_captured' };
+    }
+    if (Number(verifiedPayment.amount) !== recharge.amountPaise) {
+      return { processed: false, reason: 'amount_mismatch' };
+    }
+    if (String(verifiedPayment.currency || '').toUpperCase() !== 'INR') {
+      return { processed: false, reason: 'currency_mismatch' };
+    }
+    if (!verifiedPayment.order_id || String(verifiedPayment.order_id) !== String(razorpayOrderId)) {
+      return { processed: false, reason: 'order_mismatch' };
+    }
+  } else if (liveMode) {
+    return { processed: false, reason: 'payment_missing' };
   }
 
   const credit = await creditWalletAtomically({
