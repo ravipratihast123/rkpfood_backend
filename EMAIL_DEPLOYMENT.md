@@ -65,6 +65,56 @@ RESEND_FROM="R.K.P Food <onboarding@resend.dev>"
 
 Resend's free `onboarding@resend.dev` sender can send only to the email address of the Resend account owner. To send OTP and order emails to customers, verify a domain in Resend and use an address on that domain in `RESEND_FROM` or `EMAIL_FROM`.
 
+### Resend delivery status tracking
+
+The backend stores provider acceptance in the `EmailDelivery` collection and updates it from Resend webhooks. It does not change existing business schemas.
+
+Set this Render environment variable from the Resend webhook signing secret (it starts with `whsec_`):
+
+```env
+RESEND_WEBHOOK_SECRET=whsec_...
+```
+
+Create the webhook in the Resend dashboard with this URL:
+
+```text
+https://rkpfood-backend-5.onrender.com/api/v1/webhooks/resend
+```
+
+Subscribe it to these events:
+
+```text
+email.sent
+email.delivered
+email.delivery_delayed
+email.bounced
+email.complained
+email.failed
+email.suppressed
+email.canceled
+email.opened
+email.clicked
+```
+
+The webhook endpoint verifies the Svix signature with `RESEND_WEBHOOK_SECRET`, checks timestamp tolerance, and uses `WebhookEvent` for event-level idempotency. Duplicate deliveries return HTTP 200 and do not update status twice. Each update appends to `EmailDelivery.statusHistory` and sets `status`, `lastEvent`, `deliveredAt`, `failedAt` or `sentAt` as applicable.
+
+The supplied Resend API key is send-only. Sending works, but delivery status cannot be read through `GET /emails/:id` with that key. Use the webhook for production tracking. A full-access key can use `syncResendDeliveryStatus` for manual checks.
+
+### Resend tests
+
+```bash
+# Failure handling, provider acceptance checks, Resend webhook signature/status mapping
+node tests/email_service_unit.js
+
+# Sends all 18 existing email workflows and verifies Gmail inbox receipt over IMAP
+node tests/email_delivery_e2e.js
+
+# Live Resend acceptance plus signed webhook delivery/bounce tracking
+node tests/resend_delivery_tracking_e2e.js
+```
+
+`tests/resend_delivery_tracking_e2e.js` needs `EMAIL_TEST_RECIPIENT` set to the Resend account owner email. It sends one real test email, checks the `EmailDelivery` record, posts signed webhook events, checks duplicate idempotency and cleans up its test records.
+
 ## Security fix: leaked example credentials
 
 `backend/.env.example` previously contained real credentials, including the Gmail App Password. It has been replaced with placeholders. Because the old file exists in Git history:
