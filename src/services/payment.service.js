@@ -136,7 +136,7 @@ const createRazorpayOrder = async (amount, currency = 'INR', receipt, notes = {}
     currency: normalizedCurrency,
     userId,
     orderId,
-    name: meta.name || 'ShopEase Checkout',
+    name: meta.name || config.platform.name || 'R.K.P Food',
     description: meta.description || `Order Payment (${order.receipt || order.id})`,
     prefill: meta.prefill || {}
   });
