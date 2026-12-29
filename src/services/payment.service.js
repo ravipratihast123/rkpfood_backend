@@ -17,8 +17,16 @@ const SUPPORTED_CURRENCIES = ['INR'];
 
 const wrapRazorpayError = (err, fallbackMessage = 'Payment gateway error') => {
   const desc = err?.error?.description || err?.message || fallbackMessage;
+  const code = err?.error?.code || null;
   const status = Number(err?.statusCode) || 502;
-  logger.error('Razorpay API failure:', { status, desc });
+  logger.error('Razorpay API failure:', { status, code, desc, keyMode: String(config.razorpay.keyId || '').startsWith('rzp_live_') ? 'live' : 'test' });
+  if (/access denied/i.test(desc)) {
+    return ApiError.badRequest(
+      'Razorpay denied API access for the configured key. Check your Razorpay Dashboard (account status/KYC/API keys) and update RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.',
+      [],
+      'PAYMENT_GATEWAY_ACCESS_DENIED'
+    );
+  }
   if (status >= 400 && status < 500) {
     return ApiError.badRequest(`Payment gateway error: ${desc}`, [], 'PAYMENT_GATEWAY_ERROR');
   }
