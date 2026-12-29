@@ -88,11 +88,12 @@ const config = {
     // Sender for the Brevo API. Must be a verified sender in Brevo.
     brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || '',
     brevoSenderName: process.env.BREVO_SENDER_NAME || '',
-    // Resend (https://resend.com). Without a domain, onboarding@resend.dev
-    // can send only to the email address of the Resend account owner.
+    // Resend (https://resend.com). Sender domain: email.ravi.com.
     resendApiKey: process.env.RESEND_API_KEY || '',
     // Accept EMAIL_FROM as an alias because it is commonly used in Render setup.
-    resendFrom: process.env.RESEND_FROM || process.env.EMAIL_FROM || '',
+    resendFrom: process.env.RESEND_FROM || process.env.EMAIL_FROM || 'R.K.P Food <noreply@email.ravi.com>',
+    // Public support address shown in emails and apps.
+    supportEmail: process.env.SUPPORT_EMAIL || 'support@email.ravi.com',
     resendApiUrl: process.env.RESEND_API_URL || 'https://api.resend.com/emails',
     resendVerifyUrl: process.env.RESEND_VERIFY_URL || 'https://api.resend.com/domains',
     // Svix signing secret from the Resend webhook (starts with whsec_).

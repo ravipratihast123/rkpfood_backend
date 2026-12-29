@@ -460,7 +460,7 @@ const generateSubscriptionInvoicePdfBuffer = async ({
   const EMERALD = '#10B981';
 
   const companyName = company.legalName || company.companyName || 'E-Commerce Marketplace';
-  const companyEmail = company.email || 'support@ecommerce.local';
+  const companyEmail = company.email || 'support@email.ravi.com';
   const companyPhone = company.phone || '-';
   const companyWebsite = company.website || 'www.ecommerce.local';
   const companyGstin = company.gstin || null;

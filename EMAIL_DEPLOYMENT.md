@@ -59,11 +59,13 @@ For Resend:
 ```env
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=...
-RESEND_FROM="R.K.P Food <onboarding@resend.dev>"
+RESEND_FROM="R.K.P Food <noreply@email.ravi.com>"
 # EMAIL_FROM is accepted as an alias for RESEND_FROM.
+EMAIL_FROM="R.K.P Food <noreply@email.ravi.com>"
+SUPPORT_EMAIL=support@email.ravi.com
 ```
 
-Resend's free `onboarding@resend.dev` sender can send only to the email address of the Resend account owner. To send OTP and order emails to customers, verify a domain in Resend and use an address on that domain in `RESEND_FROM` or `EMAIL_FROM`.
+Verify the `email.ravi.com` domain in Resend and add the DNS records shown in the Resend dashboard. Then `noreply@email.ravi.com` can send OTP, order, invoice and KYC emails to all customers. `support@email.ravi.com` is the public support address used in email templates, PDFs and app screens.
 
 ### Resend delivery status tracking
 
@@ -99,6 +101,16 @@ email.clicked
 The webhook endpoint verifies the Svix signature with `RESEND_WEBHOOK_SECRET`, checks timestamp tolerance, and uses `WebhookEvent` for event-level idempotency. Duplicate deliveries return HTTP 200 and do not update status twice. Each update appends to `EmailDelivery.statusHistory` and sets `status`, `lastEvent`, `deliveredAt`, `failedAt` or `sentAt` as applicable.
 
 The supplied Resend API key is send-only. Sending works, but delivery status cannot be read through `GET /emails/:id` with that key. Use the webhook for production tracking. A full-access key can use `syncResendDeliveryStatus` for manual checks.
+
+Update these Render environment variables when you deploy the domain change:
+
+```env
+EMAIL_PROVIDER=resend
+RESEND_FROM="R.K.P Food <noreply@email.ravi.com>"
+EMAIL_FROM="R.K.P Food <noreply@email.ravi.com>"
+SUPPORT_EMAIL=support@email.ravi.com
+RESEND_WEBHOOK_SECRET=whsec_...
+```
 
 ### Resend tests
 

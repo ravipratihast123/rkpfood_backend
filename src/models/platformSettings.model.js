@@ -20,7 +20,7 @@ const platformSettingsSchema = new Schema(
     },
     gstin: { type: String, trim: true, uppercase: true, default: null },
     pan: { type: String, trim: true, uppercase: true, default: null },
-    email: { type: String, trim: true, lowercase: true, default: config.email.user || 'support@bigbazaar.in' },
+    email: { type: String, trim: true, lowercase: true, default: config.email.supportEmail || 'support@email.ravi.com' },
     phone: { type: String, trim: true, default: '' },
     website: { type: String, trim: true, default: config.urls.client || '' },
     termsAndConditions: {

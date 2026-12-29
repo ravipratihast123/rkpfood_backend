@@ -277,7 +277,7 @@ const sendViaResendApi = async (to, subject, html, attachments = [], text = '', 
   if (!response.ok) {
     let message = describeHttpError(data, `Resend API error (${response.status})`);
     if (/domain is not verified/i.test(message)) {
-      message = `${message} Set RESEND_FROM to onboarding@resend.dev (testing only) or a verified domain email, or switch EMAIL_PROVIDER to gmail_api/brevo/sendgrid.`;
+      message = `${message} Set RESEND_FROM to an email on the verified domain (for example noreply@email.ravi.com), or switch EMAIL_PROVIDER to gmail_api/brevo/sendgrid.`;
     } else if (/only send testing emails/i.test(message)) {
       message = `${message} Verify a custom domain in Resend to email customer addresses, or switch EMAIL_PROVIDER to gmail_api/brevo/sendgrid.`;
     }
@@ -1067,7 +1067,7 @@ const sendKycApprovalEmail = async (user, seller, approvalDate) => {
   const sellerId = escapeHtml(seller?._id || seller?.id);
   const applicationId = escapeHtml(seller?._id || seller?.id);
   const dateStr = escapeHtml((approvalDate || new Date()).toLocaleString());
-  const supportEmail = escapeHtml(config?.admin?.supportEmail || config?.email?.from || 'support@example.com');
+  const supportEmail = escapeHtml(config?.email?.supportEmail || config?.admin?.supportEmail || 'support@email.ravi.com');
   const sellerUrl = escapeHtml(config?.urls?.seller || '');
   const html = buildTemplate('KYC Approved', `
     <h2>Congratulations! Your Seller Account is Verified.</h2>
@@ -1100,7 +1100,7 @@ const sendVideoKycOutcomeEmail = async (user, seller, session, outcome) => {
   const notes = escapeHtml(session?.notes || '');
   const dateStr = escapeHtml((session?.completedAt || new Date()).toLocaleString());
   const sellerUrl = escapeHtml(config?.urls?.seller || '');
-  const supportEmail = escapeHtml(config?.admin?.supportEmail || config?.email?.from || 'support@example.com');
+  const supportEmail = escapeHtml(config?.email?.supportEmail || config?.admin?.supportEmail || 'support@email.ravi.com');
 
   let subject = 'Video KYC Update';
   let title = 'Video KYC Update';
@@ -1155,7 +1155,7 @@ const sendDeliveryManCredentialsEmail = async ({
   );
   const logoUrl = companySettings?.logoUrl ? escapeHtml(companySettings.logoUrl) : null;
   const supportEmail = escapeHtml(
-    companySettings?.email || config.admin?.supportEmail || config.email?.user || 'support@example.com'
+    companySettings?.email || config.email?.supportEmail || config.admin?.supportEmail || 'support@email.ravi.com'
   );
   const supportPhone = companySettings?.phone ? escapeHtml(companySettings.phone) : '';
   const safeName = escapeHtml(name || 'Delivery Partner');
@@ -1270,7 +1270,7 @@ const sendDeliveryManCredentialsEmail = async ({
     'For security, change your temporary password immediately after your first login.',
     'Do not share these credentials with anyone.',
     '',
-    `Support: ${companySettings?.email || config.email?.user || 'support@example.com'}${companySettings?.phone ? ` | ${companySettings.phone}` : ''}`,
+    `Support: ${companySettings?.email || config.email?.supportEmail || 'support@email.ravi.com'}${companySettings?.phone ? ` | ${companySettings.phone}` : ''}`,
     `© ${new Date().getFullYear()} ${companySettings?.companyName || config.platform.name}`
   ].join('\n');
 

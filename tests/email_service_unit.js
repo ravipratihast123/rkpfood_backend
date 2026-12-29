@@ -127,7 +127,7 @@ const run = async () => {
 
   await test('Resend supports multiple recipients and sends Idempotency-Key', async () => {
     config.email.resendApiKey = 're_unit_key';
-    config.email.resendFrom = 'R.K.P Food <onboarding@resend.dev>';
+    config.email.resendFrom = 'R.K.P Food <noreply@email.ravi.com>';
     let captured = null;
     global.fetch = async (url, options) => {
       captured = { url: String(url), options };
