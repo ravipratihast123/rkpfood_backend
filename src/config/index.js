@@ -114,7 +114,8 @@ const config = {
     seller: process.env.SELLER_URL || 'http://localhost:3001',
     admin: process.env.ADMIN_URL || 'http://localhost:3002',
     delivery: process.env.DELIVERY_APP_URL || process.env.DELIVERY_URL || process.env.CLIENT_URL || 'http://localhost:3003',
-    website: process.env.WEBSITE_URL || 'http://localhost:5173',
+    website: (process.env.WEBSITE_URL || 'https://rkpfood-customer-website.onrender.com').trim(),
+    checkoutBase: (process.env.CHECKOUT_PAGE_URL || '').trim(),
     backend: process.env.BACKEND_URL || 'https://rkpfood-backend-5.onrender.com'
   },
 

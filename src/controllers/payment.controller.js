@@ -32,8 +32,21 @@ const verifyPayment = catchAsync(async (req, res) => {
   ApiResponse.success(res, 'Payment verified', result);
 });
 
+const getCheckoutSession = catchAsync(async (req, res) => {
+  const info = paymentService.getCheckoutSessionPublicInfo(req.query.session);
+  ApiResponse.success(res, 'Checkout session fetched', info);
+});
+
 const getCheckoutPage = catchAsync(async (req, res) => {
-  const html = paymentService.renderCheckoutHtmlPage(req.query.session);
+  const sessionToken = req.query.session;
+  // Validate session first so invalid/expired tokens still return clean 400/401.
+  paymentService.verifyCheckoutSession(sessionToken);
+  const origin = `${req.protocol}://${req.get('host')}`;
+  const websiteOrigin = paymentService.resolveHostedCheckoutWebsiteOrigin(origin);
+  if (websiteOrigin) {
+    return res.redirect(302, `${websiteOrigin}/razorpay-checkout?session=${encodeURIComponent(sessionToken)}`);
+  }
+  const html = paymentService.renderCheckoutHtmlPage(sessionToken);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.status(200).send(html);
 });
@@ -83,6 +96,7 @@ const processRefund = catchAsync(async (req, res) => {
 module.exports = {
   createPaymentOrder,
   verifyPayment,
+  getCheckoutSession,
   getCheckoutPage,
   verifyHostedCheckout,
   recordHostedCheckoutEvent,
