@@ -67,7 +67,10 @@ const config = {
     secure: parseInt(process.env.SMTP_PORT, 10) === 465,
     user: process.env.SMTP_USER || '',
     password: process.env.SMTP_PASSWORD || '',
-    from: process.env.SMTP_FROM || 'E-Commerce Platform <noreply@yourdomain.com>',
+    from: (process.env.SMTP_FROM || process.env.EMAIL_FROM || 'E-Commerce Platform <noreply@yourdomain.com>').trim(),
+    fromName: (process.env.EMAIL_FROM_NAME || '').trim(),
+    replyTo: (process.env.EMAIL_REPLY_TO || process.env.SUPPORT_EMAIL || '').trim(),
+    timeoutMs: Math.max(1000, parseInt(process.env.EMAIL_TIMEOUT, 10) || 15000),
     // Optional: force one transport: 'gmail_api', 'resend', 'sendgrid', 'brevo' or 'smtp'.
     // When empty, the first configured HTTPS transport is used (Gmail API first), then SMTP.
     provider: (process.env.EMAIL_PROVIDER || '').trim().toLowerCase(),
@@ -89,15 +92,15 @@ const config = {
     brevoSenderEmail: process.env.BREVO_SENDER_EMAIL || '',
     brevoSenderName: process.env.BREVO_SENDER_NAME || '',
     // Resend (https://resend.com). Sender domain: email.ravi.com.
-    resendApiKey: process.env.RESEND_API_KEY || '',
+    resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
     // Accept EMAIL_FROM as an alias because it is commonly used in Render setup.
-    resendFrom: process.env.RESEND_FROM || process.env.EMAIL_FROM || 'R.K.P Food <noreply@email.ravi.com>',
+    resendFrom: (process.env.RESEND_FROM || process.env.EMAIL_FROM || 'R.K.P Food <noreply@email.ravi.com>').trim(),
     // Public support address shown in emails and apps.
-    supportEmail: process.env.SUPPORT_EMAIL || 'support@email.ravi.com',
+    supportEmail: (process.env.SUPPORT_EMAIL || process.env.EMAIL_REPLY_TO || 'support@email.ravi.com').trim(),
     resendApiUrl: process.env.RESEND_API_URL || 'https://api.resend.com/emails',
     resendVerifyUrl: process.env.RESEND_VERIFY_URL || 'https://api.resend.com/domains',
     // Svix signing secret from the Resend webhook (starts with whsec_).
-    resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET || '',
+    resendWebhookSecret: (process.env.RESEND_WEBHOOK_SECRET || '').trim(),
     // SendGrid (https://sendgrid.com). Sender must be verified in SendGrid.
     sendgridApiKey: process.env.SENDGRID_API_KEY || '',
     sendgridFrom: process.env.SENDGRID_FROM || '',

@@ -70,7 +70,7 @@ const parseSender = (transport = getEmailTransport()) => {
     return { name, email };
   };
 
-  const fallbackName = config.email.brevoSenderName || config.platform.name;
+  const fallbackName = config.email.fromName || config.email.brevoSenderName || config.platform.name;
   const candidates = [];
   if (transport === 'gmail_api') candidates.push(config.email.gmailApi.senderEmail, config.email.from, config.email.user);
   if (transport === 'resend') candidates.push(config.email.resendFrom);
@@ -183,7 +183,7 @@ const describeHttpError = (data, fallback) =>
       fallback
   );
 
-const requestProvider = async (url, options, { provider, label, timeoutMs = 20000 }) => {
+const requestProvider = async (url, options, { provider, label, timeoutMs = config.email.timeoutMs || 15000 }) => {
   let response;
   try {
     response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
@@ -204,11 +204,13 @@ const sendViaBrevoApi = async (to, subject, html, attachments = [], text = '') =
   if (!sender.email) throw emailError('BREVO_SENDER_EMAIL (or SMTP_FROM) is not configured.', { provider: 'brevo', code: 'EMAIL_NOT_CONFIGURED' });
   if (!config.email.apiKey) throw emailError('BREVO_API_KEY is not configured.', { provider: 'brevo', code: 'EMAIL_NOT_CONFIGURED' });
   const recipients = normalizeRecipients(to);
+  const replyTo = config.email.replyTo && isEmailAddress(config.email.replyTo) ? config.email.replyTo : '';
   const payload = {
     sender,
     to: recipients.map((email) => ({ email })),
     subject,
     htmlContent: html,
+    ...(replyTo ? { replyTo: { email: replyTo } } : {}),
     ...(text ? { textContent: text } : {}),
     ...(attachments && attachments.length
       ? {
@@ -247,11 +249,13 @@ const sendViaResendApi = async (to, subject, html, attachments = [], text = '', 
   if (!sender.email) throw emailError('RESEND_FROM or EMAIL_FROM is not configured.', { provider: 'resend', code: 'EMAIL_NOT_CONFIGURED' });
   if (!config.email.resendApiKey) throw emailError('RESEND_API_KEY is not configured.', { provider: 'resend', code: 'EMAIL_NOT_CONFIGURED' });
   const recipients = normalizeRecipients(to);
+  const replyTo = config.email.replyTo && isEmailAddress(config.email.replyTo) ? config.email.replyTo : '';
   const payload = {
     from: sender.name ? `${sender.name} <${sender.email}>` : sender.email,
     to: recipients,
     subject,
     html,
+    ...(replyTo ? { reply_to: replyTo } : {}),
     ...(text ? { text } : {}),
     ...(attachments && attachments.length
       ? {
@@ -273,7 +277,7 @@ const sendViaResendApi = async (to, subject, html, attachments = [], text = '', 
       ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {})
     },
     body: JSON.stringify(payload)
-  }, { provider: 'resend', label: 'Resend API', timeoutMs: 15000 });
+  }, { provider: 'resend', label: 'Resend API', timeoutMs: config.email.timeoutMs || 15000 });
   if (!response.ok) {
     let message = describeHttpError(data, `Resend API error (${response.status})`);
     if (/domain is not verified/i.test(message)) {

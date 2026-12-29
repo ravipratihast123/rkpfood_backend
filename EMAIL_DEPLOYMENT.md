@@ -50,9 +50,37 @@ SMTP_FROM="R.K.P Food <your-email@gmail.com>"
 
 Use a Gmail App Password with 2-Step Verification enabled. Do not use the normal Gmail account password.
 
-## Option C: Existing HTTPS providers
+## Option C: Brevo over HTTPS (optional fallback when email.ravi.com is not verified)
 
-The existing `email.service.js` also supports Brevo, Resend and SendGrid over HTTPS (port 443). These work on Render Free. Set `EMAIL_PROVIDER` to `brevo`, `resend` or `sendgrid` and the matching API key and verified sender variables from `.env.example`.
+Brevo uses HTTPS port 443, so it works on Render Free. You do not need to verify `email.ravi.com` to send email with Brevo. You only need to verify one sender email address.
+
+1. Create or log in to Brevo.
+2. Open **Senders, Domains & Dedicated IPs** -> **Senders**.
+3. Add sender name `R.K.P Food` and a sender email address you can access.
+4. Open the verification email from Brevo and click the verification link.
+5. Open **SMTP & API** -> **API Keys** and create a v3 API key.
+6. Set these Render environment variables:
+
+```env
+NODE_ENV=production
+EMAIL_PROVIDER=brevo
+BREVO_API_KEY=xkeysib-...
+BREVO_SENDER_EMAIL=your-verified-sender@gmail.com
+BREVO_SENDER_NAME=R.K.P Food
+SUPPORT_EMAIL=support@email.ravi.com
+```
+
+7. Redeploy the backend. Check `GET https://rkpfood-backend-5.onrender.com/api/v1/health`:
+   - `emailTransport` must be `brevo`
+   - `emailConfigured` must be `true`
+   - `smtpBlockedOnRenderFree` must be `false`
+8. Send a forgot-password OTP to a test customer email and confirm it arrives.
+
+With `EMAIL_PROVIDER=brevo`, OTP, order, invoice and KYC emails all use Brevo. `RESEND_FROM` and `EMAIL_FROM` are ignored while the provider is Brevo.
+
+## Option D: Resend (current provider) and SendGrid
+
+The current provider is Resend. It uses HTTPS port 443, so it works on Render Free. Set `EMAIL_PROVIDER=resend` and the matching API key and verified sender variables. SendGrid is also supported.
 
 For Resend:
 
