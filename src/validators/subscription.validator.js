@@ -20,7 +20,7 @@ const upgrade = Joi.object({
 
 const createPlan = Joi.object({
   name: Joi.string().trim().min(2).max(100).required(),
-  description: Joi.string().trim().max(1000),
+  description: Joi.string().trim().max(1000).allow(''),
   price: Joi.number().integer().min(0).required(),
   currency: Joi.string().valid('INR').default('INR'),
   billingCycle: Joi.string().valid('monthly', 'yearly', 'lifetime', 'custom').required(),
@@ -52,7 +52,7 @@ const createPlan = Joi.object({
 
 const updatePlan = Joi.object({
   name: Joi.string().trim().min(2).max(100),
-  description: Joi.string().trim().max(1000),
+  description: Joi.string().trim().max(1000).allow(''),
   price: Joi.number().integer().min(0),
   currency: Joi.string().valid('INR'),
   billingCycle: Joi.string().valid('monthly', 'yearly', 'lifetime', 'custom'),

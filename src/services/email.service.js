@@ -43,6 +43,24 @@ const getEmailTransport = () => {
   return TRANSPORT_LABELS.smtp;
 };
 
+const PUBLIC_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.in',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'proton.me',
+  'protonmail.com'
+]);
+
+const isPublicWebmailSender = (email = '') => {
+  const domain = String(email || '').trim().toLowerCase().split('@')[1] || '';
+  return PUBLIC_WEBMAIL_DOMAINS.has(domain);
+};
+
 const parseSender = (transport = getEmailTransport()) => {
   const formatSender = (rawValue, fallbackName) => {
     const raw = String(rawValue || '').trim();
@@ -69,7 +87,10 @@ const parseSender = (transport = getEmailTransport()) => {
   for (const candidate of candidates) {
     const sender = formatSender(candidate, fallbackName);
     // Never use the placeholder default sender; email providers reject unverified senders.
-    if (sender.email && sender.email !== 'noreply@yourdomain.com') return sender;
+    if (!sender.email || sender.email === 'noreply@yourdomain.com') continue;
+    // Resend rejects unverified public webmail domains (e.g. @gmail.com) and cannot verify them.
+    if (transport === 'resend' && isPublicWebmailSender(sender.email)) continue;
+    return sender;
   }
   // Resend lets you send from this address to your own account email without a domain.
   if (transport === 'resend') return { name: fallbackName, email: 'onboarding@resend.dev' };
@@ -254,7 +275,13 @@ const sendViaResendApi = async (to, subject, html, attachments = [], text = '', 
     body: JSON.stringify(payload)
   }, { provider: 'resend', label: 'Resend API', timeoutMs: 15000 });
   if (!response.ok) {
-    throw emailError(describeHttpError(data, `Resend API error (${response.status})`), {
+    let message = describeHttpError(data, `Resend API error (${response.status})`);
+    if (/domain is not verified/i.test(message)) {
+      message = `${message} Set RESEND_FROM to onboarding@resend.dev (testing only) or a verified domain email, or switch EMAIL_PROVIDER to gmail_api/brevo/sendgrid.`;
+    } else if (/only send testing emails/i.test(message)) {
+      message = `${message} Verify a custom domain in Resend to email customer addresses, or switch EMAIL_PROVIDER to gmail_api/brevo/sendgrid.`;
+    }
+    throw emailError(message, {
       provider: 'resend',
       code: response.status === 409 ? 'EMAIL_IDEMPOTENCY_CONFLICT' : 'EMAIL_PROVIDER_REJECTED',
       retryable: response.status === 429 || response.status >= 500
