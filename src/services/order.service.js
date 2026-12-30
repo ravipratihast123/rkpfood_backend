@@ -178,7 +178,7 @@ const calculateOrderTotals = async (items, couponCode = null, userId = null, pay
   };
 };
 
-const createOrder = async (userId, orderData) => {
+const createOrder = async (userId, orderData, options = {}) => {
   const { items, shippingAddress, billingAddress, paymentMethod, couponCode, reservationId, usePromoWallet = true } = orderData;
 
   let orderItems = items;
@@ -249,10 +249,26 @@ const createOrder = async (userId, orderData) => {
     });
   }
 
+  const preOrderId = new mongoose.Types.ObjectId();
+  const preOrderNumber = generateOrderId();
+
+  // Initialize external payment gateway BEFORE creating order, clearing cart,
+  // decrementing stock, consuming coupons, or sending seller notifications.
+  if (typeof options.preparePayment === 'function') {
+    await options.preparePayment({
+      orderId: preOrderId,
+      orderNumber: preOrderNumber,
+      total: totals.total,
+      subtotal: totals.subtotal,
+      paymentMethod: method
+    });
+  }
+
   let order = null;
   try {
   order = await Order.create({
-    orderId: generateOrderId(),
+    _id: preOrderId,
+    orderId: preOrderNumber,
     user: userId,
     items: totals.items,
     shippingAddress: finalShippingAddress,
@@ -278,9 +294,6 @@ const createOrder = async (userId, orderData) => {
       ? [{ status: 'confirmed', timestamp: new Date(), note: 'Paid using wallet' }]
       : undefined
   });
-
-  // Clear user's cart after order is placed
-  await Cart.findOneAndUpdate({ user: userId }, { items: [] });
 
   // Create sub-orders per seller
   const sellerItemsMap = {};

@@ -20,10 +20,45 @@ const resolveActorSellerId = async (req) => {
 };
 
 const createOrder = catchAsync(async (req, res) => {
-  let order = await orderService.createOrder(req.user._id, req.body);
+  const hasPreVerifiedRazorpay =
+    req.body.paymentMethod === 'razorpay' &&
+    Boolean(req.body.razorpayOrderId && req.body.razorpayPaymentId && req.body.razorpaySignature);
+
+  let rzpOrder = null;
+  const origin = `${req.protocol}://${req.get('host')}`;
+
+  let order = await orderService.createOrder(
+    req.user._id,
+    req.body,
+    req.body.paymentMethod === 'razorpay' && !hasPreVerifiedRazorpay
+      ? {
+          preparePayment: async ({ orderId, orderNumber, total }) => {
+            // Fail fast BEFORE creating the DB order or clearing the cart
+            // if Razorpay rejects order creation (e.g., Access Denied / outage).
+            rzpOrder = await paymentService.createRazorpayOrder(
+              total,
+              'INR',
+              orderNumber,
+              { orderId: orderId.toString() },
+              {
+                userId: req.user._id,
+                orderId,
+                origin,
+                description: `Order ${orderNumber}`,
+                prefill: {
+                  name: req.user.name || '',
+                  email: req.user.email || '',
+                  contact: req.user.phone || ''
+                }
+              }
+            );
+          }
+        }
+      : {}
+  );
 
   if (req.body.paymentMethod === 'razorpay') {
-    if (req.body.razorpayOrderId && req.body.razorpayPaymentId && req.body.razorpaySignature) {
+    if (hasPreVerifiedRazorpay) {
       const result = await paymentService.processOrderPayment(order._id, {
         razorpayOrderId: req.body.razorpayOrderId,
         razorpayPaymentId: req.body.razorpayPaymentId,
@@ -35,24 +70,6 @@ const createOrder = catchAsync(async (req, res) => {
       return ApiResponse.success(res, 'Order placed and payment verified', order, 201);
     }
 
-    const origin = `${req.protocol}://${req.get('host')}`;
-    const rzpOrder = await paymentService.createRazorpayOrder(
-      order.total,
-      'INR',
-      order.orderId,
-      { orderId: order._id.toString() },
-      {
-        userId: req.user._id,
-        orderId: order._id,
-        origin,
-        description: `Order ${order.orderId}`,
-        prefill: {
-          name: req.user.name || '',
-          email: req.user.email || '',
-          contact: req.user.phone || ''
-        }
-      }
-    );
     return ApiResponse.success(res, 'Order created, payment required', {
       order,
       razorpayOrderId: rzpOrder.id,
