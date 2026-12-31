@@ -1,19 +1,105 @@
 /**
  * @file Razorpay Payment Gateway Configuration
- * @description Razorpay client instance and signature verification helpers using HMAC-SHA256
+ * @description Razorpay client instance, credential checks and signature verification helpers
  */
 
 const Razorpay = require('razorpay');
 const crypto = require('crypto');
 const config = require('./index');
 
+const getCredentialStatus = () => {
+  const rawKeyId = process.env.RAZORPAY_KEY_ID || '';
+  const rawKeySecret = process.env.RAZORPAY_KEY_SECRET || '';
+  const keyId = config.razorpay.keyId || '';
+  const keySecret = config.razorpay.keySecret || '';
+  let keyMode = 'unknown';
+  if (keyId.startsWith('rzp_live_')) keyMode = 'live';
+  else if (keyId.startsWith('rzp_test_')) keyMode = 'test';
+
+  return {
+    keyIdPresent: keyId.length > 0,
+    keySecretPresent: keySecret.length > 0,
+    keyMode,
+    hasWhitespace: rawKeyId !== keyId || rawKeySecret !== keySecret
+  };
+};
+
+const notConfiguredError = () => {
+  const err = new Error('Razorpay credentials are not configured on the server');
+  err.statusCode = 503;
+  err.error = { code: 'RAZORPAY_NOT_CONFIGURED', description: 'Razorpay credentials are not configured on the server' };
+  return err;
+};
+
+let client = null;
+
 /**
- * Razorpay client instance
+ * Create the Razorpay client only when credentials exist.
+ * No placeholder or test fallback is used.
  */
-const razorpay = new Razorpay({
-  key_id: config.razorpay.keyId || 'rzp_test_placeholder',
-  key_secret: config.razorpay.keySecret || 'placeholder_secret'
-});
+const getRazorpayClient = () => {
+  if (client) return client;
+  const status = getCredentialStatus();
+  if (!status.keyIdPresent || !status.keySecretPresent || status.keyMode === 'unknown') {
+    throw notConfiguredError();
+  }
+  client = new Razorpay({
+    key_id: config.razorpay.keyId,
+    key_secret: config.razorpay.keySecret
+  });
+  return client;
+};
+
+/**
+ * Lazy proxy so existing consumers can keep using razorpay.orders / razorpay.payments
+ * without starting with dummy credentials.
+ */
+const razorpay = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      const instance = getRazorpayClient();
+      const value = instance[prop];
+      return typeof value === 'function' ? value.bind(instance) : value;
+    }
+  }
+);
+
+/**
+ * Safe authentication check against the official Razorpay API.
+ * Returns diagnostics only. Never returns or logs the key secret.
+ */
+const testRazorpayAuthentication = async () => {
+  const status = getCredentialStatus();
+  const result = {
+    endpoint: 'GET https://api.razorpay.com/v1/payments?count=1',
+    keyIdPresent: status.keyIdPresent,
+    keySecretPresent: status.keySecretPresent,
+    keyMode: status.keyMode,
+    hasWhitespace: status.hasWhitespace,
+    ok: false,
+    httpStatus: null,
+    code: null,
+    description: null
+  };
+
+  if (!status.keyIdPresent || !status.keySecretPresent || status.keyMode === 'unknown') {
+    result.code = 'RAZORPAY_NOT_CONFIGURED';
+    result.description = 'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set (rzp_live_ or rzp_test_ key).';
+    return result;
+  }
+
+  try {
+    await getRazorpayClient().payments.all({ count: 1 });
+    result.ok = true;
+    result.httpStatus = 200;
+  } catch (err) {
+    result.httpStatus = Number(err?.statusCode) || null;
+    result.code = err?.error?.code || err?.error?.code || 'UNKNOWN_ERROR';
+    result.description = String(err?.error?.description || err?.message || 'Unknown error').slice(0, 200);
+  }
+  return result;
+};
 
 /**
  * Verify Razorpay payment signature
@@ -95,6 +181,9 @@ const toRupees = (paise) => Number((Number(paise) / 100).toFixed(2));
 
 module.exports = {
   razorpay,
+  getRazorpayClient,
+  getCredentialStatus,
+  testRazorpayAuthentication,
   verifyPaymentSignature,
   verifyWebhookSignature,
   toPaise,

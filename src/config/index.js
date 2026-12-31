@@ -53,11 +53,11 @@ const config = {
     defaultFolder: 'ecommerce'
   },
 
-  // Razorpay configuration
+  // Razorpay configuration (trimmed so stray spaces/newlines do not break Basic Auth)
   razorpay: {
-    keyId: process.env.RAZORPAY_KEY_ID || '',
-    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
-    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || ''
+    keyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+    keySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+    webhookSecret: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim()
   },
 
   // Email configuration (Gmail SMTP, Gmail API over HTTPS, or Brevo/Resend/SendGrid HTTPS API)

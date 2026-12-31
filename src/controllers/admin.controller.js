@@ -4,6 +4,7 @@
 const catchAsync = require('../utils/catchAsync');
 const ApiResponse = require('../utils/apiResponse');
 const adminService = require('../services/admin.service');
+const { testRazorpayAuthentication } = require('../config/razorpay');
 
 const getDashboardStats = catchAsync(async (req, res) => {
   const stats = await adminService.getDashboardStats();
@@ -279,8 +280,13 @@ const adminAssignDelivery = catchAsync(async (req, res) => {
   ApiResponse.success(res, 'Delivery assigned', sub);
 });
 
+const getRazorpayStatus = catchAsync(async (req, res) => {
+  const status = await testRazorpayAuthentication();
+  ApiResponse.success(res, 'Razorpay status', status);
+});
+
 module.exports = {
-  getDashboardStats, getUserManagement, blockUser, unblockUser,
+  getDashboardStats, getUserManagement, blockUser, unblockUser, getRazorpayStatus,
   getRevenueReport, getOrderReport, manageBanners, manageStaff,
   getAuditLogs, getProducts, approveProduct, rejectProduct,
   getInvoices, getCompanySettings, updateCompanySettings,

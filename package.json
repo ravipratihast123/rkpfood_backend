@@ -11,7 +11,8 @@
     "test": "jest --coverage --forceExit --detectOpenHandles",
     "test:watch": "jest --watchAll",
     "seed": "node src/utils/seeder.js",
-    "seed:plans": "node src/utils/seedPlans.js"
+    "seed:plans": "node src/utils/seedPlans.js",
+    "razorpay:check": "node scripts/razorpay-auth-check.js"
   },
   "keywords": [
     "ecommerce",

@@ -5,7 +5,7 @@
 
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { razorpay } = require('../config/razorpay');
+const { razorpay, getCredentialStatus } = require('../config/razorpay');
 const config = require('../config');
 const { Payment, Order, Refund, SubscriptionPayment, SellerSubscription, Seller, SubOrder, Commission, Transaction } = require('../models');
 const ApiError = require('../utils/apiError');
@@ -15,11 +15,32 @@ const logger = require('../utils/logger');
 
 const SUPPORTED_CURRENCIES = ['INR'];
 
+const sanitizeGatewayText = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
 const wrapRazorpayError = (err, fallbackMessage = 'Payment gateway error') => {
-  const desc = err?.error?.description || err?.message || fallbackMessage;
+  const desc = sanitizeGatewayText(err?.error?.description || err?.message || fallbackMessage);
   const code = err?.error?.code || null;
   const status = Number(err?.statusCode) || 502;
-  logger.error('Razorpay API failure:', { status, code, desc, keyMode: String(config.razorpay.keyId || '').startsWith('rzp_live_') ? 'live' : 'test' });
+  const cred = getCredentialStatus();
+  // Diagnostics only. Never log the key secret or Authorization header.
+  logger.error('Razorpay API failure:', {
+    status,
+    code,
+    desc,
+    keyMode: cred.keyMode,
+    keyIdPresent: cred.keyIdPresent,
+    keySecretPresent: cred.keySecretPresent,
+    hasWhitespace: cred.hasWhitespace
+  });
+
+  if (code === 'RAZORPAY_NOT_CONFIGURED') {
+    return new ApiError(
+      503,
+      'Payment gateway is not configured on the server. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, then redeploy.',
+      [],
+      'PAYMENT_GATEWAY_NOT_CONFIGURED'
+    );
+  }
   if (/access denied/i.test(desc)) {
     return ApiError.badRequest(
       'Razorpay denied API access for the configured key. Check your Razorpay Dashboard (account status/KYC/API keys) and update RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.',
@@ -27,8 +48,19 @@ const wrapRazorpayError = (err, fallbackMessage = 'Payment gateway error') => {
       'PAYMENT_GATEWAY_ACCESS_DENIED'
     );
   }
+  if (status === 401 || /authentication failed/i.test(desc)) {
+    return ApiError.badRequest(
+      `Payment gateway authentication failed (Razorpay ${status || 401}: ${desc}). The RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the server do not match. Generate a fresh key pair in Razorpay Dashboard and update both values in the server environment.`,
+      [],
+      'PAYMENT_GATEWAY_AUTH_FAILED'
+    );
+  }
   if (status >= 400 && status < 500) {
-    return ApiError.badRequest(`Payment gateway error: ${desc}`, [], 'PAYMENT_GATEWAY_ERROR');
+    return ApiError.badRequest(
+      `Payment gateway error: ${desc}${code ? ` (${code})` : ''}`,
+      [],
+      'PAYMENT_GATEWAY_ERROR'
+    );
   }
   return new ApiError(502, `Payment gateway unavailable: ${desc}`, [], 'PAYMENT_GATEWAY_UNAVAILABLE');
 };

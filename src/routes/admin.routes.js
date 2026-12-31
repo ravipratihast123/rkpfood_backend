@@ -13,6 +13,9 @@ router.use(requireRole('admin', 'super_admin', 'support', 'finance', 'operations
 // Dashboard
 router.get('/dashboard', adminController.getDashboardStats);
 
+// Razorpay credential check (diagnostics only, never returns the key secret)
+router.get('/razorpay/status', requireRole('admin', 'super_admin'), adminController.getRazorpayStatus);
+
 // User management
 router.get('/users', adminController.getUserManagement);
 router.post('/users/:id/block', validate(adminValidator.blockUser), adminController.blockUser);
