@@ -117,29 +117,22 @@ const verifyCheckoutSession = (sessionToken) => {
   }
 };
 
-const REGISTERED_CHECKOUT_FALLBACK = 'https://rkpfood-customer-website.onrender.com';
-
-const isLocalHostUrl = (url = '') => /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?(\/|$)/i.test(String(url || '').trim());
-
-const resolveHostedCheckoutWebsiteOrigin = (origin = null) => {
+const resolveHostedCheckoutWebsiteOrigin = () => {
   const explicit = String(config.urls.checkoutBase || '').trim().replace(/\/+$/, '');
   if (explicit && /^https?:\/\//i.test(explicit)) return explicit;
 
-  // Keep local dev on localhost API checkout page unless CHECKOUT_PAGE_URL overrides it.
-  if (origin && isLocalHostUrl(origin)) return null;
-
-  const website = String(config.urls.website || '').trim().replace(/\/+$/, '');
-  if (website && /^https:\/\//i.test(website) && !isLocalHostUrl(website)) return website;
-
-  return REGISTERED_CHECKOUT_FALLBACK;
+  // The Flutter customer website has no /razorpay-checkout page (it shows 404).
+  // Serve the hosted checkout page from this backend unless CHECKOUT_PAGE_URL is set.
+  return null;
 };
 
 const buildCheckoutUrl = (sessionToken, origin = null) => {
-  const websiteOrigin = resolveHostedCheckoutWebsiteOrigin(origin);
+  const websiteOrigin = resolveHostedCheckoutWebsiteOrigin();
   if (websiteOrigin) {
     return `${websiteOrigin}/razorpay-checkout?session=${encodeURIComponent(sessionToken)}`;
   }
-  const baseOrigin = (origin && /^https?:\/\//i.test(origin) ? origin : config.urls.backend || 'http://localhost:5000').replace(/\/+$/, '');
+  const fallbackOrigin = config.urls.backend || 'http://localhost:5000';
+  const baseOrigin = (origin && /^https?:\/\//i.test(origin) ? origin : fallbackOrigin).replace(/\/+$/, '');
   return `${baseOrigin}/api/v1/payments/checkout?session=${encodeURIComponent(sessionToken)}`;
 };
 
