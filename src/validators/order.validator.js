@@ -24,6 +24,7 @@ const createOrder = Joi.object({
   couponCode: Joi.string().trim().uppercase().allow('', null),
   reservationId: Joi.string().trim().allow('', null),
   usePromoWallet: Joi.boolean().default(true),
+  idempotencyKey: Joi.string().trim().allow('', null),
   useWalletAmountPaise: Joi.number().integer().min(0).default(0),
   notes: Joi.string().trim().max(500).allow('', null),
   razorpayOrderId: Joi.string().trim().allow('', null),

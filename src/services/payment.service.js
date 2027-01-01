@@ -232,6 +232,80 @@ const createRazorpayOrder = async (amount, currency = 'INR', receipt, notes = {}
   };
 };
 
+/**
+ * Build a checkout session for an existing linked Razorpay order.
+ */
+const buildOrderPaymentSession = (order, payment, user, meta = {}) => {
+  const normalizedPrefill = {
+    name: String(user?.name || '').trim(),
+    email: String(user?.email || '').trim(),
+    contact: String(user?.phone || '').trim()
+  };
+  const sessionToken = signCheckoutSession({
+    flow: 'order',
+    razorpayOrderId: payment.razorpayOrderId,
+    amount: Number(payment.amount || order.total),
+    currency: payment.currency || 'INR',
+    userId: user?._id || order.user,
+    orderId: order._id,
+    name: meta.name || config.platform?.name || 'R.K.P Food',
+    description: meta.description || `Order ${order.orderId}`,
+    prefill: normalizedPrefill
+  });
+  return {
+    id: payment.razorpayOrderId,
+    razorpayOrderId: payment.razorpayOrderId,
+    orderId: String(order._id),
+    receipt: order.orderId,
+    amount: Number(payment.amount || order.total),
+    currency: payment.currency || 'INR',
+    keyId: config.razorpay.keyId,
+    prefill: normalizedPrefill,
+    sessionToken,
+    checkoutUrl: buildCheckoutUrl(sessionToken, meta.origin || null)
+  };
+};
+
+/**
+ * Idempotent checkout session lookup for an order. Used when a duplicate checkout
+ * request returns an already-created order: the same Razorpay order is reused
+ * instead of creating a second payment order.
+ */
+const getOrCreateOrderPaymentSession = async (order, user, meta = {}) => {
+  if (!order) throw ApiError.badRequest('Order reference is required', [], 'ORDER_REQUIRED');
+  if (order.paymentMethod !== 'razorpay') {
+    throw ApiError.badRequest('Order is not a Razorpay order', [], 'INVALID_PAYMENT_METHOD');
+  }
+  if (order.paymentStatus === 'paid') {
+    const paidPayment = order.paymentId ? await Payment.findById(order.paymentId) : null;
+    return { order, payment: paidPayment, alreadyPaid: true };
+  }
+
+  let payment = await Payment.findOne({ orderId: order._id, method: 'razorpay' });
+  if (!payment) payment = await Payment.findOne({ orderId: order._id });
+
+  if (payment && payment.razorpayOrderId) {
+    if (payment.status === 'success') {
+      return { order, payment, alreadyPaid: order.paymentStatus === 'paid' };
+    }
+    return buildOrderPaymentSession(order, payment, user, meta);
+  }
+
+  // No payment row yet (legacy order): create the Razorpay order once.
+  return createRazorpayOrder(order.total, 'INR', order.orderId, { orderId: String(order._id) }, {
+    userId: user?._id || order.user,
+    orderId: order._id,
+    origin: meta.origin || null,
+    name: meta.name || config.platform?.name || 'R.K.P Food',
+    description: meta.description || `Order ${order.orderId}`,
+    prefill: {
+      name: user?.name || '',
+      email: user?.email || '',
+      contact: user?.phone || ''
+    }
+  });
+};
+
 const verifyRazorpayPayment = (razorpayOrderId, razorpayPaymentId, razorpaySignature) => {
   if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
     throw ApiError.badRequest('Missing Razorpay payment verification fields.', [], 'PAYMENT_VERIFICATION_FAILED');
@@ -341,33 +415,38 @@ const recordVerifiedOrderLedger = async (orderDoc, payment, source = 'razorpay',
       }
 
       const idempotencyKey = `order_payment:${orderDoc._id}:${sub._id}`;
-      await Transaction.findOneAndUpdate(
-        { type: 'order_payment', entity: 'SubOrder', entityId: sub._id, status: 'success' },
-        {
-          $setOnInsert: {
-            type: 'order_payment',
-            entity: 'SubOrder',
-            entityId: sub._id,
-            amount: Number(sub.total || 0),
-            currency: orderDoc.currency || 'INR',
-            status: 'success',
-            direction: 'credit',
-            razorpayPaymentId: payment?.razorpayPaymentId || null,
-            user: orderDoc.user,
-            seller: sub.seller,
-            description: `Verified ${source} payment for order ${orderDoc.orderId || orderDoc._id}`,
-            metadata: {
-              idempotencyKey,
-              orderId: String(orderDoc._id),
-              paymentId: payment?._id ? String(payment._id) : null,
-              source
-            }
+      // Check first for legacy rows, then insert with a deterministic unique
+      // transactionId. Concurrent callbacks cannot create a second ledger row.
+      const existingTx = await Transaction.findOne({
+        type: 'order_payment',
+        entity: 'SubOrder',
+        entityId: sub._id,
+        status: 'success'
+      }).select('_id').lean();
+      if (!existingTx) {
+        await Transaction.create({
+          transactionId: idempotencyKey,
+          type: 'order_payment',
+          entity: 'SubOrder',
+          entityId: sub._id,
+          amount: Number(sub.total || 0),
+          currency: orderDoc.currency || 'INR',
+          status: 'success',
+          direction: 'credit',
+          razorpayPaymentId: payment?.razorpayPaymentId || null,
+          user: orderDoc.user,
+          seller: sub.seller,
+          description: `Verified ${source} payment for order ${orderDoc.orderId || orderDoc._id}`,
+          metadata: {
+            idempotencyKey,
+            orderId: String(orderDoc._id),
+            paymentId: payment?._id ? String(payment._id) : null,
+            source
           }
-        },
-        { upsert: true }
-      ).catch((err) => {
-        if (!err || err.code !== 11000) logger.warn(`Transaction ledger write skipped for ${sub._id}: ${err.message}`);
-      });
+        }).catch((err) => {
+          if (!err || err.code !== 11000) logger.warn(`Transaction ledger write skipped for ${sub._id}: ${err.message}`);
+        });
+      }
     }
   } catch (err) {
     logger.warn(`Verified order ledger write skipped: ${err.message}`);
@@ -375,32 +454,50 @@ const recordVerifiedOrderLedger = async (orderDoc, payment, source = 'razorpay',
 };
 
 const confirmPaidOrder = async (order, payment, note = 'Payment verified and confirmed') => {
-  const wasPaid = order.paymentStatus === 'paid';
-  if (!wasPaid) {
-    order.paymentStatus = 'paid';
-    order.paymentId = payment._id;
-    if (order.status === 'pending') {
-      order.status = 'confirmed';
-      order.statusHistory = order.statusHistory || [];
-      order.statusHistory.push({ status: 'confirmed', timestamp: new Date(), note });
+  // Atomic claim: only one concurrent callback/webhook can move the order to paid.
+  const now = new Date();
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, paymentStatus: { $ne: 'paid' } },
+    { $set: { paymentStatus: 'paid', paymentId: payment._id } },
+    { new: true }
+  );
+
+  let currentOrder;
+  let wasPaid = false;
+  if (claimed) {
+    if (claimed.status === 'pending') {
+      currentOrder = (await Order.findOneAndUpdate(
+        { _id: claimed._id, status: 'pending' },
+        {
+          $set: { status: 'confirmed' },
+          $push: { statusHistory: { status: 'confirmed', timestamp: now, note } }
+        },
+        { new: true }
+      )) || claimed;
+    } else {
+      currentOrder = claimed;
     }
-    await order.save();
-    await updateSubOrdersPaymentStatus(order._id, 'paid', { confirmPending: true, note });
+
+    await updateSubOrdersPaymentStatus(currentOrder._id, 'paid', { confirmPending: true, note });
 
     const scratchCashbackService = require('./scratchCashback.service');
-    await scratchCashbackService.unlockScratchCardsForOrder(order._id, 'order_paid').catch(() => {});
+    await scratchCashbackService.unlockScratchCardsForOrder(currentOrder._id, 'order_paid').catch(() => {});
 
     try {
-      require('./notification.service').sendOrderNotification(String(order.user), 'payment_success', {
-        orderId: String(order._id),
-        displayOrderId: order.orderId,
+      require('./notification.service').sendOrderNotification(String(currentOrder.user), 'payment_success', {
+        orderId: String(currentOrder._id),
+        displayOrderId: currentOrder.orderId,
         title: 'Payment successful',
-        body: `Payment for order ${order.orderId} was successful.`
+        body: `Payment for order ${currentOrder.orderId} was successful.`
       }).catch(() => {});
     } catch (_) {}
+  } else {
+    wasPaid = true;
+    currentOrder = (await Order.findById(order._id)) || order;
   }
-  await recordVerifiedOrderLedger(order, payment, payment?.method === 'cod' ? 'cod' : 'razorpay');
-  return { order, payment, alreadyPaid: wasPaid };
+
+  await recordVerifiedOrderLedger(currentOrder, payment, payment?.method === 'cod' ? 'cod' : 'razorpay');
+  return { order: currentOrder, payment, alreadyPaid: wasPaid };
 };
 
 const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
@@ -445,8 +542,11 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
     if (Number(payment.amount) !== Number(order.total)) {
       throw ApiError.conflict('Payment record amount does not match order total', 'AMOUNT_MISMATCH');
     }
-    if (payment.user && String(payment.user) !== String(order.user)) {
+    if (String(payment.user) !== String(order.user)) {
       throw ApiError.conflict('Payment record belongs to a different user', 'USER_MISMATCH');
+    }
+    if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId && payment.status === 'success') {
+      throw ApiError.conflict('A different payment is already recorded for this order', 'DUPLICATE_PAYMENT');
     }
   }
 
@@ -458,44 +558,81 @@ const processOrderPayment = async (orderId, paymentDetails, options = {}) => {
   );
 
   if (payment) {
-    if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId && payment.status === 'success') {
-      throw ApiError.conflict('A different payment is already recorded for this order', 'DUPLICATE_PAYMENT');
-    }
-    payment.orderId = order._id;
-    payment.razorpayPaymentId = razorpayPaymentId;
-    if (razorpaySignature) payment.razorpaySignature = razorpaySignature;
-    payment.status = 'success';
-    payment.method = 'razorpay';
-    payment.metadata = {
-      ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
-      paidAt: payment.metadata?.paidAt || new Date(),
-      capturedAt: new Date(),
-      internalOrderId: String(order._id),
-      orderNumber: order.orderId,
-      failureReason: null,
-      gatewayResponse: rzpPayment
-    };
-    payment.markModified('metadata');
-    await payment.save();
-  } else {
-    payment = await Payment.create({
-      orderId: order._id,
-      user: order.user,
-      amount: order.total,
-      currency: 'INR',
-      method: 'razorpay',
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature: razorpaySignature || null,
-      status: 'success',
-      metadata: {
-        paidAt: new Date(),
-        capturedAt: new Date(),
-        internalOrderId: String(order._id),
-        orderNumber: order.orderId,
-        gatewayResponse: rzpPayment
+    // Atomic claim on the payment row: a duplicate callback cannot overwrite a
+    // different successful payment ID or create a second ledger entry.
+    const updatedPayment = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        status: { $nin: ['success', 'refunded', 'partial_refund'] },
+        $or: [
+          { razorpayPaymentId: null },
+          { razorpayPaymentId: { $exists: false } },
+          { razorpayPaymentId: razorpayPaymentId }
+        ]
+      },
+      {
+        $set: {
+          orderId: order._id,
+          user: order.user,
+          amount: order.total,
+          currency: 'INR',
+          method: 'razorpay',
+          razorpayPaymentId,
+          ...(razorpaySignature ? { razorpaySignature } : {}),
+          status: 'success',
+          metadata: {
+            ...(payment.metadata && typeof payment.metadata === 'object' ? payment.metadata : {}),
+            paidAt: payment.metadata?.paidAt || new Date(),
+            capturedAt: new Date(),
+            internalOrderId: String(order._id),
+            orderNumber: order.orderId,
+            failureReason: null,
+            gatewayResponse: rzpPayment
+          }
+        }
+      },
+      { new: true }
+    );
+    if (updatedPayment) {
+      payment = updatedPayment;
+    } else {
+      payment = await Payment.findById(payment._id);
+      if (!payment || payment.status !== 'success' || payment.razorpayPaymentId !== razorpayPaymentId) {
+        throw ApiError.conflict('A different payment is already recorded for this order', 'DUPLICATE_PAYMENT');
       }
-    });
+    }
+  } else {
+    try {
+      payment = await Payment.create({
+        orderId: order._id,
+        user: order.user,
+        amount: order.total,
+        currency: 'INR',
+        method: 'razorpay',
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature: razorpaySignature || null,
+        status: 'success',
+        metadata: {
+          paidAt: new Date(),
+          capturedAt: new Date(),
+          internalOrderId: String(order._id),
+          orderNumber: order.orderId,
+          gatewayResponse: rzpPayment
+        }
+      });
+    } catch (createErr) {
+      if (createErr && createErr.code === 11000) {
+        const existing = await Payment.findOne({ razorpayOrderId });
+        if (existing && existing.status === 'success' && existing.razorpayPaymentId === razorpayPaymentId && String(existing.orderId) === String(order._id)) {
+          payment = existing;
+        } else {
+          throw ApiError.conflict('Duplicate Razorpay payment detected', 'DUPLICATE_PAYMENT');
+        }
+      } else {
+        throw createErr;
+      }
+    }
   }
 
   const result = await confirmPaidOrder(order, payment, 'Payment verified and confirmed');
@@ -1190,6 +1327,7 @@ const getCheckoutStatusForUser = async (razorpayOrderId, userId, options = {}) =
 
 module.exports = {
   createRazorpayOrder,
+  getOrCreateOrderPaymentSession,
   verifyRazorpayPayment,
   processOrderPayment,
   processOrderPaymentFromWebhook,

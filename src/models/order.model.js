@@ -111,6 +111,10 @@ const orderSchema = new Schema(
       required: true,
       unique: true
     },
+    idempotencyKey: {
+      type: String,
+      default: null
+    },
     user: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -284,18 +288,33 @@ const orderSchema = new Schema(
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ sellers: 1 });
+// Only orders that actually carry an idempotency key participate in the unique
+// constraint. A sparse index still indexes explicit null values, which would
+// block a customer's second normal order.
+orderSchema.index(
+  { user: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 /**
- * Pre-validate hook: generate orderId if not already present
+ * Pre-validate hook: allocate a unique orderId atomically if not already present.
+ * Uses a per-day Counter document with findOneAndUpdate (upsert) so concurrent
+ * inserts can never reuse the same business order ID.
  */
-orderSchema.pre('validate', function (next) {
+orderSchema.pre('validate', async function () {
   if (!this.orderId) {
-    const today = new Date();
-    const yyyy = today.getUTCFullYear();
-    const mm = String(today.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(today.getUTCDate()).padStart(2, '0');
-    const randomHex = Math.random().toString(36).substring(2, 7).toUpperCase();
-    this.orderId = `ORD-${yyyy}${mm}${dd}-${randomHex}`;
+    const now = new Date();
+    const yyyy = now.getUTCFullYear();
+    const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(now.getUTCDate()).padStart(2, '0');
+    const counterId = `order:${yyyy}${mm}${dd}`;
+    const Counter = mongoose.model('Counter');
+    const doc = await Counter.findOneAndUpdate(
+      { _id: counterId },
+      { $inc: { seq: 1 } },
+      { new: true, upsert: true }
+    );
+    this.orderId = `ORD-${yyyy}${mm}${dd}-${String(doc.seq).padStart(6, '0')}`;
   }
 
   // Ensure unique seller list is maintained from items
@@ -314,8 +333,6 @@ orderSchema.pre('validate', function (next) {
       }
     ];
   }
-
-  next();
 });
 
 /**

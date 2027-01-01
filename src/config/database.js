@@ -50,7 +50,12 @@ const connectDB = async () => {
     const conn = await mongoose.connect(config.mongo.uri, config.mongo.options);
     isConnected = true;
     try {
-      const { SubscriptionPayment, Refund } = require('../models');
+      const { SubscriptionPayment, Refund, Order, Counter, IdempotencyKey } = require('../models');
+      // Keep the order idempotency index partial (string keys only) so normal
+      // orders without an idempotency key are never blocked by a unique index.
+      await Order.syncIndexes();
+      await Counter.syncIndexes();
+      await IdempotencyKey.syncIndexes();
       await SubscriptionPayment.updateMany(
         { razorpayPaymentId: null },
         { $unset: { razorpayPaymentId: 1 } }

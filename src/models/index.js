@@ -39,6 +39,7 @@ const Wishlist = require('./wishlist.model');
 const RefreshSession = require('./refreshSession.model');
 const AdminOtp = require('./adminOtp.model');
 const Counter = require('./counter.model');
+const IdempotencyKey = require('./idempotencyKey.model');
 const PlatformSettings = require('./platformSettings.model');
 const PriceHistory = require('./priceHistory.model');
 const StockAlert = require('./stockAlert.model');
@@ -89,6 +90,7 @@ module.exports = {
   RefreshSession,
   AdminOtp,
   Counter,
+  IdempotencyKey,
   PlatformSettings,
   PriceHistory,
   StockAlert,

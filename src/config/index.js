@@ -20,7 +20,7 @@ const config = {
   mongo: {
     uri: process.env.MONGO_URI || 'mongodb://localhost:27017/ecommerce_platform',
     options: {
-      maxPoolSize: 50,
+      maxPoolSize: 100,
       minPoolSize: 10,
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000,

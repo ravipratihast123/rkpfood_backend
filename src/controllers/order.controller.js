@@ -70,6 +70,19 @@ const createOrder = catchAsync(async (req, res) => {
       return ApiResponse.success(res, 'Order placed and payment verified', order, 201);
     }
 
+    // A duplicate checkout request returns the existing order without running
+    // preparePayment. Reuse the linked Razorpay order so the client can still pay.
+    if (!rzpOrder) {
+      rzpOrder = await paymentService.getOrCreateOrderPaymentSession(order, req.user, { origin });
+    }
+    if (rzpOrder && rzpOrder.alreadyPaid) {
+      return ApiResponse.success(res, 'Order already paid', {
+        order,
+        alreadyPaid: true,
+        paymentId: rzpOrder.payment?._id || order.paymentId || null
+      }, 200);
+    }
+
     return ApiResponse.success(res, 'Order created, payment required', {
       order,
       razorpayOrderId: rzpOrder.id,

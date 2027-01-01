@@ -4,10 +4,10 @@
  */
 
 const mongoose = require('mongoose');
-const { Order, SubOrder, Product, Cart, Seller, SellerSubscription, Coupon, Payment, Address, Wallet, WalletTransaction, PlatformSettings } = require('../models');
+const { Order, SubOrder, Product, Cart, Seller, SellerSubscription, Coupon, Payment, Address, Wallet, WalletTransaction, PlatformSettings, Counter, IdempotencyKey } = require('../models');
 const ApiError = require('../utils/apiError');
 const { getPagination } = require('../utils/pagination');
-const { calculatePagination, generateOrderId } = require('../utils/helpers');
+const { calculatePagination } = require('../utils/helpers');
 const couponService = require('./coupon.service');
 const walletService = require('./wallet.service');
 const scratchCashbackService = require('./scratchCashback.service');
@@ -36,26 +36,57 @@ const resolveVariant = (product, variant) => {
   return null;
 };
 
-/** Adjust stock for a variant option (or base product when no variant). */
-const adjustStock = async (productId, variant, delta) => {
-  const product = await Product.findById(productId);
-  if (!product) return;
-  const resolved = resolveVariant(product, variant);
-  if (resolved) {
-    const group = product.variants.find(
-      (g) => String(g.name).trim().toLowerCase() === String(resolved.variant.name).trim().toLowerCase()
-    );
-    const option = group && group.options.find(
-      (o) => String(o.name).trim().toLowerCase() === String(resolved.variant.option).trim().toLowerCase()
-    );
-    if (option) {
-      option.stock = Math.max(0, option.stock + delta);
-      await product.save();
-      return;
-    }
+/** Adjust stock for a variant option (or base product when no variant).
+ *  Uses atomic conditional updates so concurrent orders cannot oversell. */
+const adjustStock = async (productId, variant, delta, options = {}) => {
+  let resolved = null;
+  if (options.prevalidated) {
+    if (variant && variant.name && variant.option) resolved = { variant };
+  } else {
+    const product = await Product.findById(productId).lean();
+    if (!product) return;
+    resolved = resolveVariant(product, variant);
   }
-  product.stock = Math.max(0, (product.stock || 0) + delta);
-  await product.save();
+  const isDecrement = delta < 0;
+  const required = Math.abs(delta);
+
+  if (resolved) {
+    const groupName = resolved.variant.name;
+    const optionName = resolved.variant.option;
+    const filter = {
+      _id: productId,
+      variants: {
+        $elemMatch: {
+          name: groupName,
+          'options.name': optionName,
+          ...(isDecrement ? { 'options.stock': { $gte: required } } : {})
+        }
+      }
+    };
+    // Use arrayFilters for nested array update.
+    const update = {
+      $inc: { 'variants.$[g].options.$[o].stock': delta }
+    };
+    const options = {
+      arrayFilters: [
+        { 'g.name': groupName },
+        { 'o.name': optionName, ...(isDecrement ? { 'o.stock': { $gte: required } } : {}) }
+      ]
+    };
+    const res = await Product.updateOne(filter, update, options);
+    if (isDecrement && res.modifiedCount === 0) {
+      throw new Error(`Insufficient stock for product ${productId}`);
+    }
+    return;
+  }
+
+  const filter = isDecrement
+    ? { _id: productId, stock: { $gte: required } }
+    : { _id: productId };
+  const res = await Product.updateOne(filter, { $inc: { stock: delta } });
+  if (isDecrement && res.modifiedCount === 0) {
+    throw new Error(`Insufficient stock for product ${productId}`);
+  }
 };
 
 const calculateOrderTotals = async (items, couponCode = null, userId = null, paymentMethod = null, reservationId = null) => {
@@ -178,8 +209,93 @@ const calculateOrderTotals = async (items, couponCode = null, userId = null, pay
   };
 };
 
+const allocateOrderId = async () => {
+  const now = new Date();
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(now.getUTCDate()).padStart(2, '0');
+  const counterId = `order:${yyyy}${mm}${dd}`;
+  const doc = await Counter.findOneAndUpdate(
+    { _id: counterId },
+    { $inc: { seq: 1 } },
+    { new: true, upsert: true }
+  );
+  return `ORD-${yyyy}${mm}${dd}-${String(doc.seq).padStart(6, '0')}`;
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Resolve an existing order for a user + idempotency key (or repair a stale record).
+ */
+const findOrderByIdempotencyKey = async (userId, key) => {
+  const record = await IdempotencyKey.findOne({ user: userId, key }).lean();
+  if (record && record.orderId) {
+    const order = await Order.findById(record.orderId);
+    if (order) return order;
+  }
+  const order = await Order.findOne({ user: userId, idempotencyKey: key });
+  if (order && record && !record.orderId) {
+    await IdempotencyKey.updateOne(
+      { _id: record._id },
+      { $set: { status: 'completed', orderId: order._id } }
+    ).catch(() => {});
+  }
+  return order || null;
+};
+
+/**
+ * Atomically claim a checkout intent. Only one request can create the order for
+ * a given user + key. Concurrent duplicates wait for that winner and then return
+ * the same order. Failed or expired claims can be taken over safely.
+ */
+const claimIdempotencyKey = async (userId, key) => {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const existingOrder = await findOrderByIdempotencyKey(userId, key);
+    if (existingOrder) return { order: existingOrder };
+
+    const existing = await IdempotencyKey.findOne({ user: userId, key }).lean();
+    if (existing) {
+      const expired = !existing.expiresAt || new Date(existing.expiresAt).getTime() <= Date.now();
+      if (existing.status === 'processing' && !expired) {
+        await sleep(100);
+        continue;
+      }
+      // Failed or expired attempt: release the claim and try again.
+      await IdempotencyKey.deleteOne({ _id: existing._id }).catch(() => {});
+    }
+
+    try {
+      const record = await IdempotencyKey.create({ user: userId, key, status: 'processing' });
+      return { record };
+    } catch (err) {
+      if (err && err.code === 11000) {
+        await sleep(100);
+        continue;
+      }
+      throw err;
+    }
+  }
+  const existingOrder = await findOrderByIdempotencyKey(userId, key);
+  if (existingOrder) return { order: existingOrder };
+  throw ApiError.conflict(
+    'A checkout with this key is already in progress. Please retry.',
+    'IDEMPOTENCY_IN_PROGRESS'
+  );
+};
+
 const createOrder = async (userId, orderData, options = {}) => {
   const { items, shippingAddress, billingAddress, paymentMethod, couponCode, reservationId, usePromoWallet = true } = orderData;
+  const idempotencyKey = orderData.idempotencyKey || orderData.idempotency_key || null;
+
+  // Idempotency: return the existing order for the same checkout intent.
+  let idempotencyRecord = null;
+  if (idempotencyKey) {
+    const claim = await claimIdempotencyKey(userId, idempotencyKey);
+    if (claim.order) return claim.order;
+    idempotencyRecord = claim.record;
+  }
 
   let orderItems = items;
   if (!orderItems || orderItems.length === 0) {
@@ -235,8 +351,13 @@ const createOrder = async (userId, orderData, options = {}) => {
 
   const method = paymentMethod || 'cod';
   const totals = await calculateOrderTotals(orderItems, couponCode, userId, method, reservationId);
-  const policySnapshot = await scratchCashbackService.resolveOrderReturnPolicySnapshot(totals.items);
-  const settings = await PlatformSettings.findOne({ key: 'company' }).lean();
+  const preOrderId = new mongoose.Types.ObjectId();
+  // Allocate the order number, policy snapshot and settings in parallel.
+  const [preOrderNumber, policySnapshot, settings] = await Promise.all([
+    allocateOrderId(),
+    scratchCashbackService.resolveOrderReturnPolicySnapshot(totals.items),
+    PlatformSettings.findOne({ key: 'company' }).lean()
+  ]);
   const promoMaxSharePercent = settings?.promotionalWalletMaxSharePercent ?? 20;
 
   let walletDebit = null;
@@ -248,9 +369,6 @@ const createOrder = async (userId, orderData, options = {}) => {
       promoMaxSharePercent
     });
   }
-
-  const preOrderId = new mongoose.Types.ObjectId();
-  const preOrderNumber = generateOrderId();
 
   // Initialize external payment gateway BEFORE creating order, clearing cart,
   // decrementing stock, consuming coupons, or sending seller notifications.
@@ -264,9 +382,14 @@ const createOrder = async (userId, orderData, options = {}) => {
     });
   }
 
+  const stockAdjusted = [];
+  const sellerUsage = [];
   let order = null;
+  // Preload seller records while the order document is being written.
+  const sellerIds = [...new Set(totals.items.map((item) => item.seller.toString()))];
+  const sellerDocsPromise = Seller.find({ _id: { $in: sellerIds } }).populate('currentPlanId');
   try {
-  order = await Order.create({
+  const orderPayload = {
     _id: preOrderId,
     orderId: preOrderNumber,
     user: userId,
@@ -293,7 +416,34 @@ const createOrder = async (userId, orderData, options = {}) => {
     statusHistory: method === 'wallet'
       ? [{ status: 'confirmed', timestamp: new Date(), note: 'Paid using wallet' }]
       : undefined
-  });
+  };
+  // Only set the field when present so normal orders do not store null.
+  if (idempotencyKey) orderPayload.idempotencyKey = idempotencyKey;
+
+  try {
+    order = await Order.create(orderPayload);
+  } catch (createErr) {
+    // A duplicate key on the idempotency pair means another request already
+    // created this checkout's order. Return that order instead of failing.
+    if (
+      createErr &&
+      createErr.code === 11000 &&
+      idempotencyKey &&
+      (createErr.keyValue?.idempotencyKey !== undefined || createErr.keyPattern?.idempotencyKey)
+    ) {
+      const existing = await Order.findOne({ user: userId, idempotencyKey });
+      if (existing) {
+        if (idempotencyRecord) {
+          await IdempotencyKey.updateOne(
+            { _id: idempotencyRecord._id },
+            { $set: { status: 'completed', orderId: existing._id } }
+          ).catch(() => {});
+        }
+        return existing;
+      }
+    }
+    throw createErr;
+  }
 
   // Create sub-orders per seller
   const sellerItemsMap = {};
@@ -305,13 +455,15 @@ const createOrder = async (userId, orderData, options = {}) => {
 
   const subOrderIds = [];
   const sellerNotifyTargets = [];
+  const sellerDocs = await sellerDocsPromise;
+  const sellerDocMap = new Map(sellerDocs.map((s) => [String(s._id), s]));
   for (const [sellerId, sellerItems] of Object.entries(sellerItemsMap)) {
     const sellerSubtotal = sellerItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
     const sellerDiscount = sellerItems.reduce((sum, i) => sum + (i.discount || 0), 0);
     const sellerTax = sellerItems.reduce((sum, i) => sum + (i.tax || 0), 0);
     const sellerTotal = sellerItems.reduce((sum, i) => sum + i.total, 0);
 
-    const sellerDoc = await Seller.findById(sellerId).populate('currentPlanId');
+    const sellerDoc = sellerDocMap.get(String(sellerId)) || null;
     if (sellerDoc?.userId) sellerNotifyTargets.push({ userId: String(sellerDoc.userId) });
     let commissionRate = 10;
     let commissionType = 'percentage';
@@ -323,42 +475,44 @@ const createOrder = async (userId, orderData, options = {}) => {
       ? Math.round((sellerTotal * commissionRate) / 100)
       : commissionRate;
 
-    const subOrder = await SubOrder.create({
-      parentOrder: order._id,
-      seller: sellerId,
-      user: userId,
-      items: sellerItems,
-      subtotal: sellerSubtotal,
-      discount: sellerDiscount,
-      tax: sellerTax,
-      total: sellerTotal,
-      commission: {
-        type: commissionType,
-        rate: commissionRate,
-        amount: commissionAmount
-      },
-      paymentStatus: order.paymentStatus,
-      status: order.status,
-      statusHistory: [{ status: order.status, timestamp: new Date(), note: 'Sub-order created' }]
-    });
+    sellerUsage.push({ sellerId, subscriptionId: sellerDoc?.currentSubscriptionId || null });
+    const [subOrder] = await Promise.all([
+      SubOrder.create({
+        parentOrder: order._id,
+        seller: sellerId,
+        user: userId,
+        items: sellerItems,
+        subtotal: sellerSubtotal,
+        discount: sellerDiscount,
+        tax: sellerTax,
+        total: sellerTotal,
+        commission: {
+          type: commissionType,
+          rate: commissionRate,
+          amount: commissionAmount
+        },
+        paymentStatus: order.paymentStatus,
+        status: order.status,
+        statusHistory: [{ status: order.status, timestamp: new Date(), note: 'Sub-order created' }]
+      }),
+      // Increment seller order count and subscription usage in parallel.
+      Seller.findByIdAndUpdate(sellerId, { $inc: { totalOrders: 1 } }),
+      sellerDoc?.currentSubscriptionId
+        ? SellerSubscription.findByIdAndUpdate(sellerDoc.currentSubscriptionId, { $inc: { usedOrders: 1 } })
+        : Promise.resolve()
+    ]);
     subOrderIds.push(subOrder._id);
-
-    // Increment seller order count and subscription usage
-    await Seller.findByIdAndUpdate(sellerId, { $inc: { totalOrders: 1 } });
-    if (sellerDoc && sellerDoc.currentSubscriptionId) {
-      await SellerSubscription.findByIdAndUpdate(sellerDoc.currentSubscriptionId, {
-        $inc: { usedOrders: 1 }
-      });
-    }
   }
 
+  await Order.updateOne({ _id: order._id }, { $set: { subOrders: subOrderIds } });
   order.subOrders = subOrderIds;
-  await order.save();
 
   // Decrement stock (variant option stock when a variant was selected)
   for (const item of totals.items) {
     const hasVariant = item.variant && (item.variant.name || item.variant.option);
-    await adjustStock(item.product, hasVariant ? item.variant : null, -item.quantity);
+    const variantRef = hasVariant ? item.variant : null;
+    await adjustStock(item.product, variantRef, -item.quantity, { prevalidated: true });
+    stockAdjusted.push({ product: item.product, variant: variantRef, quantity: item.quantity });
     await Product.findByIdAndUpdate(item.product, { $inc: { totalSold: item.quantity } });
   }
 
@@ -487,8 +641,22 @@ const createOrder = async (userId, orderData, options = {}) => {
   // Issue eligible scratch cards asynchronously / safely (non-fatal if no matching campaign)
   await scratchCashbackService.issueScratchCardsForOrder(order).catch(() => {});
 
+  if (idempotencyRecord) {
+    await IdempotencyKey.updateOne(
+      { _id: idempotencyRecord._id },
+      { $set: { status: 'completed', orderId: order._id } }
+    ).catch(() => {});
+  }
+
   return order;
   } catch (err) {
+    if (idempotencyRecord) {
+      await IdempotencyKey.updateOne(
+        { _id: idempotencyRecord._id },
+        { $set: { status: 'failed' } }
+      ).catch(() => {});
+      await IdempotencyKey.deleteOne({ _id: idempotencyRecord._id }).catch(() => {});
+    }
     if (walletDebit && walletDebit.totalDebited > 0) {
       await Wallet.findOneAndUpdate(
         { user: userId },
@@ -535,7 +703,26 @@ const createOrder = async (userId, orderData, options = {}) => {
         }).catch(() => {});
       }
     }
+    // Restore any stock already reserved by this failed order attempt.
+    for (const entry of stockAdjusted.reverse()) {
+      try {
+        await adjustStock(entry.product, entry.variant, entry.quantity);
+        await Product.findByIdAndUpdate(entry.product, { $inc: { totalSold: -entry.quantity } });
+      } catch (restoreErr) {
+        logger.warn(`Stock rollback failed for product ${entry.product}: ${restoreErr.message}`);
+      }
+    }
+    for (const entry of sellerUsage) {
+      await Seller.findByIdAndUpdate(entry.sellerId, { $inc: { totalOrders: -1 } }).catch(() => {});
+      if (entry.subscriptionId) {
+        await SellerSubscription.findByIdAndUpdate(entry.subscriptionId, { $inc: { usedOrders: -1 } }).catch(() => {});
+      }
+    }
     if (order) {
+      await SubOrder.updateMany(
+        { parentOrder: order._id },
+        { $set: { status: 'cancelled', paymentStatus: 'failed' } }
+      ).catch(() => {});
       await Order.updateOne(
         { _id: order._id },
         { $set: { status: 'cancelled', paymentStatus: 'failed', cancelReason: 'Order creation failed' } }
