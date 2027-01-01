@@ -183,6 +183,13 @@ const createRazorpayOrder = async (amount, currency = 'INR', receipt, notes = {}
   const meta = checkoutMeta && typeof checkoutMeta === 'object' ? checkoutMeta : {};
   const userId = meta.userId || null;
   const orderId = meta.orderId || null;
+  // Razorpay checkout JS crashes on null prefill values (blank card tab).
+  // Always send plain strings so native and web checkout receive safe values.
+  const normalizedPrefill = {
+    name: String(meta.prefill?.name || '').trim(),
+    email: String(meta.prefill?.email || '').trim(),
+    contact: String(meta.prefill?.contact || '').trim()
+  };
 
   if (userId) {
     await Payment.findOneAndUpdate(
@@ -211,7 +218,7 @@ const createRazorpayOrder = async (amount, currency = 'INR', receipt, notes = {}
     orderId,
     name: meta.name || config.platform.name || 'R.K.P Food',
     description: meta.description || `Order Payment (${order.receipt || order.id})`,
-    prefill: meta.prefill || {}
+    prefill: normalizedPrefill
   });
   const checkoutUrl = buildCheckoutUrl(sessionToken, meta.origin || null);
 
@@ -219,6 +226,7 @@ const createRazorpayOrder = async (amount, currency = 'INR', receipt, notes = {}
     ...order,
     razorpayOrderId: order.id,
     keyId: config.razorpay.keyId,
+    prefill: normalizedPrefill,
     sessionToken,
     checkoutUrl
   };

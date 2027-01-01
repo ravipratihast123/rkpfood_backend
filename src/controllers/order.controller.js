@@ -76,6 +76,7 @@ const createOrder = catchAsync(async (req, res) => {
       amount: order.total,
       currency: rzpOrder.currency,
       keyId: rzpOrder.keyId,
+      prefill: rzpOrder.prefill || {},
       checkoutUrl: rzpOrder.checkoutUrl,
       checkoutSessionToken: rzpOrder.sessionToken
     }, 201);
