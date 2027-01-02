@@ -3,7 +3,7 @@
  */
 const router = require('express').Router();
 const cartController = require('../controllers/cart.controller');
-const { verifyJWT } = require('../middleware/auth.middleware');
+const { verifyJWT, requireRole } = require('../middleware/auth.middleware');
 const validate = require('../middleware/validate.middleware');
 const cartValidator = require('../validators/cart.validator');
 

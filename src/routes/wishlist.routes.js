@@ -3,7 +3,7 @@
  */
 const router = require('express').Router();
 const wishlistController = require('../controllers/wishlist.controller');
-const { verifyJWT } = require('../middleware/auth.middleware');
+const { verifyJWT, requireRole } = require('../middleware/auth.middleware');
 
 router.use(verifyJWT, requireRole('customer'));
 

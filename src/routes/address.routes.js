@@ -3,7 +3,7 @@
  */
 const router = require('express').Router();
 const addressController = require('../controllers/address.controller');
-const { verifyJWT } = require('../middleware/auth.middleware');
+const { verifyJWT, requireRole } = require('../middleware/auth.middleware');
 
 router.use(verifyJWT, requireRole('customer'));
 
