@@ -7,7 +7,7 @@ const { verifyJWT } = require('../middleware/auth.middleware');
 const validate = require('../middleware/validate.middleware');
 const cartValidator = require('../validators/cart.validator');
 
-router.use(verifyJWT);
+router.use(verifyJWT, requireRole('customer'));
 
 router.get('/', cartController.getCart);
 router.post('/add', validate(cartValidator.addToCart), cartController.addToCart);

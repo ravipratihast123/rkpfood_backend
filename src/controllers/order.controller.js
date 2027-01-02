@@ -126,7 +126,7 @@ const getOrderById = catchAsync(async (req, res) => {
 });
 
 const getOrderByOrderId = catchAsync(async (req, res) => {
-  const order = await orderService.getOrderByOrderId(req.params.orderId);
+  const order = await orderService.getOrderByOrderId(req.params.orderId, req.user._id);
   ApiResponse.success(res, 'Order fetched', order);
 });
 

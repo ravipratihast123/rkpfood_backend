@@ -762,7 +762,13 @@ const getOrderById = async (orderId, userId = null) => {
     .populate('coupon', 'code type value')
     .populate('paymentId');
 
-  if (!order) throw ApiError.notFound('Order not found');
+  if (!order) {
+    if (userId) {
+      const exists = await Order.exists({ _id: orderId });
+      if (exists) throw ApiError.forbidden('You do not have permission to access this order');
+    }
+    throw ApiError.notFound('Order not found');
+  }
 
   // Heal old delivered COD sub-orders that have no active QR, and reconcile
   // pending COD payments directly with Razorpay (webhook fallback).
@@ -807,12 +813,20 @@ const getOrderById = async (orderId, userId = null) => {
   return result;
 };
 
-const getOrderByOrderId = async (orderId) => {
-  const order = await Order.findOne({ orderId })
+const getOrderByOrderId = async (orderId, userId = null) => {
+  const filter = { orderId };
+  if (userId) filter.user = userId;
+  const order = await Order.findOne(filter)
     .populate('user', 'name email phone')
     .populate('subOrders')
     .populate('paymentId');
-  if (!order) throw ApiError.notFound('Order not found');
+  if (!order) {
+    if (userId) {
+      const exists = await Order.exists({ orderId });
+      if (exists) throw ApiError.forbidden('You do not have permission to access this order');
+    }
+    throw ApiError.notFound('Order not found');
+  }
   const result = order.toObject({ virtuals: true });
   result.subOrders = (order.subOrders || []).map(sanitizeSubOrderForCustomer);
   return result;

@@ -5,7 +5,7 @@ const router = require('express').Router();
 const addressController = require('../controllers/address.controller');
 const { verifyJWT } = require('../middleware/auth.middleware');
 
-router.use(verifyJWT);
+router.use(verifyJWT, requireRole('customer'));
 
 router.get('/', addressController.getAddresses);
 router.get('/:id', addressController.getAddressById);

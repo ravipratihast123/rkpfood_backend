@@ -10,21 +10,21 @@ const orderValidator = require('../validators/order.validator');
 router.use(verifyJWT);
 
 // Specific routes (must be before /:id)
-router.get('/', orderController.getUserOrders);
-router.get('/my-orders', orderController.getUserOrders);
+router.get('/', requireRole('customer'), orderController.getUserOrders);
+router.get('/my-orders', requireRole('customer'), orderController.getUserOrders);
 router.get('/seller/orders', requireRole('seller'), attachSeller, orderController.getSellerOrders);
 router.get('/seller/my-orders', requireRole('seller'), attachSeller, orderController.getSellerOrders);
 router.get('/admin/all', requireRole('admin', 'super_admin', 'operations'), orderController.getAllOrders);
-router.get('/order-id/:orderId', orderController.getOrderByOrderId);
+router.get('/order-id/:orderId', requireRole('customer'), orderController.getOrderByOrderId);
 
 // Live delivery tracking (authorization is enforced per role inside the service)
 router.get('/:id/delivery-tracking', orderController.getDeliveryTracking);
 router.get('/:id/delivery-route', orderController.getDeliveryRoute);
 
 // Customer actions
-router.post('/', validate(orderValidator.createOrder), orderController.createOrder);
-router.post('/verify-payment', validate(orderValidator.verifyPayment), orderController.verifyPayment);
-router.post('/:id/cancel', orderController.cancelOrder);
+router.post('/', requireRole('customer'), validate(orderValidator.createOrder), orderController.createOrder);
+router.post('/verify-payment', requireRole('customer'), validate(orderValidator.verifyPayment), orderController.verifyPayment);
+router.post('/:id/cancel', requireRole('customer'), orderController.cancelOrder);
 
 // Seller & Admin status update actions
 router.post('/:orderId/pack', requireRole('seller', 'admin', 'super_admin', 'operations'), orderController.packOrder);
@@ -33,6 +33,6 @@ router.put('/:id/status', requireRole('seller', 'admin', 'super_admin'), validat
 router.put('/:id/payment-status', requireRole('seller', 'admin', 'super_admin', 'operations'), orderController.updatePaymentStatus);
 
 // Parametrized get by ID (must be after specific sub-routes)
-router.get('/:id', orderController.getOrderById);
+router.get('/:id', requireRole('customer'), orderController.getOrderById);
 
 module.exports = router;

@@ -1,8 +1,8 @@
 const router = require('express').Router();
-const { verifyJWT } = require('../middleware/auth.middleware');
+const { verifyJWT, requireRole } = require('../middleware/auth.middleware');
 const walletController = require('../controllers/wallet.controller');
 
-router.get('/', verifyJWT, walletController.getWallet);
+router.get('/', verifyJWT, requireRole('customer'), walletController.getWallet);
 router.get('/balance', verifyJWT, walletController.getBalance);
 router.get('/transactions', verifyJWT, walletController.getTransactions);
 router.post('/recharge/order', verifyJWT, walletController.createRechargeOrder);

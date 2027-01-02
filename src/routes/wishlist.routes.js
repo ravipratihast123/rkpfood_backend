@@ -5,7 +5,7 @@ const router = require('express').Router();
 const wishlistController = require('../controllers/wishlist.controller');
 const { verifyJWT } = require('../middleware/auth.middleware');
 
-router.use(verifyJWT);
+router.use(verifyJWT, requireRole('customer'));
 
 router.get('/', wishlistController.getWishlist);
 router.post('/', wishlistController.addToWishlist);
