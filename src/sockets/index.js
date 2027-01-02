@@ -57,6 +57,8 @@ const initializeSocket = (server) => {
         config.urls.seller,
         config.urls.admin,
         config.urls.website,
+        'https://rkpfood-customer-website.onrender.com',
+        'https://rkpfood-seller-pannel.onrender.com',
         'http://localhost:3000',
         'http://localhost:3001',
         'http://localhost:3002',

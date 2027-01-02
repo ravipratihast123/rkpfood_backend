@@ -61,6 +61,7 @@ const buildCorsOptions = (req) => ({
       config.urls.website,
       config.urls.backend,
       'https://rkpfood-customer-website.onrender.com',
+      'https://rkpfood-seller-pannel.onrender.com',
       'http://localhost:3000',
       'http://localhost:3001',
       'http://localhost:3002',
